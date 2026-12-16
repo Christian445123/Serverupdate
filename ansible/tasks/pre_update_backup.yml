@@ -1,0 +1,39 @@
+---
+# Sicherung eines Gastes vor dem Update – läuft auf dem zuständigen PVE-Knoten.
+- name: Sicherungsparameter setzen
+  ansible.builtin.set_fact:
+    _pve_cli: "{{ 'qm' if (guest_type | default('')) == 'qemu' else 'pct' }}"
+    _snap_name: "{{ snapshot_prefix }}_{{ lookup('pipe', 'date +%Y%m%d_%H%M') }}"
+
+- name: Pflichtvariablen prüfen
+  ansible.builtin.assert:
+    that:
+      - vmid is defined
+      - guest_type in ['qemu', 'lxc']
+      - pve_node is defined
+    fail_msg: "{{ inventory_hostname }}: vmid, guest_type und pve_node müssen im Inventar gesetzt sein."
+  when: pre_update_method != 'none'
+
+- name: Snapshot erstellen
+  ansible.builtin.command: >-
+    {{ _pve_cli }} snapshot {{ vmid }} {{ _snap_name }}
+    --description "Automatisch vor Patch-Woche {{ patch_week | default('?') }}"
+  delegate_to: "{{ pve_node }}"
+  become: false
+  register: _snap
+  changed_when: _snap.rc == 0
+  when: pre_update_method == 'snapshot'
+
+- name: vzdump-Backup erstellen
+  ansible.builtin.command: >-
+    vzdump {{ vmid }} --storage {{ vzdump_storage }} --mode snapshot
+    --compress zstd --notes-template "preupd {{ '{{guestname}}' }}"
+  delegate_to: "{{ pve_node }}"
+  become: false
+  register: _vzdump
+  changed_when: _vzdump.rc == 0
+  when: pre_update_method == 'vzdump'
+
+- name: Sicherungsname merken (für Rollback/Report)
+  ansible.builtin.set_fact:
+    pre_update_snapshot: "{{ _snap_name if pre_update_method == 'snapshot' else pre_update_method }}"

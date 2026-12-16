@@ -1,0 +1,36 @@
+---
+# =====================================================================
+#  Alte Pre-Update-Snapshots entfernen (nur Snapshots mit Präfix "preupd_")
+#  Aufruf:  ansible-playbook playbooks/snapshot-cleanup.yml
+#  Optional: -e snapshot_retention_days=14
+# =====================================================================
+- name: Pre-Update-Snapshots aufräumen
+  hosts: patch_week_1:patch_week_2:patch_week_3:patch_manual
+  gather_facts: false
+  serial: 5
+
+  tasks:
+    - name: Snapshots auflisten
+      ansible.builtin.command: >-
+        pvesh get /nodes/{{ hostvars[pve_node].pve_nodename | default(pve_node) }}/{{ guest_type }}/{{ vmid }}/snapshot
+        --output-format json
+      delegate_to: "{{ pve_node }}"
+      register: _snaps
+      changed_when: false
+      when: vmid is defined
+
+    - name: Abgelaufene Snapshots bestimmen
+      ansible.builtin.set_fact:
+        _expired: >-
+          {{ _snaps.stdout | from_json
+             | selectattr('name', 'match', snapshot_prefix ~ '_')
+             | selectattr('snaptime', 'defined')
+             | selectattr('snaptime', 'lt', (lookup('pipe', 'date +%s') | int) - (snapshot_retention_days | int) * 86400)
+             | map(attribute='name') | list }}
+      when: vmid is defined
+
+    - name: Snapshots löschen
+      ansible.builtin.command: "{{ 'qm' if guest_type == 'qemu' else 'pct' }} delsnapshot {{ vmid }} {{ item }}"
+      delegate_to: "{{ pve_node }}"
+      loop: "{{ _expired | default([]) }}"
+      changed_when: true

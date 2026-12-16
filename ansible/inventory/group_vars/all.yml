@@ -1,0 +1,35 @@
+# =====================================================================
+#  Globale Einstellungen – Patch-Management
+# =====================================================================
+
+# SSH-Benutzer für die Gäste (Key-basiert, kein Passwort im Repo!)
+ansible_user: root
+
+# --- Sicherung vor dem Update ----------------------------------------
+# snapshot : qm/pct snapshot (schnell, Storage muss Snapshots können: ZFS, LVM-thin, Ceph, qcow2)
+# vzdump   : vollständiges Backup auf vzdump_storage (langsamer, funktioniert überall)
+# none     : keine Sicherung (nicht empfohlen)
+pre_update_method: snapshot
+snapshot_prefix: preupd
+snapshot_retention_days: 7          # ältere preupd_* Snapshots werden entfernt
+vzdump_storage: local               # PLATZHALTER, z.B. PBS-Storage "pbs01"
+
+# --- Update-Verhalten -------------------------------------------------
+apt_upgrade_mode: dist              # safe | full | dist
+apt_autoremove: true
+reboot_allowed: true                # global; pro Host überschreibbar
+reboot_timeout: 900
+patch_serial: "25%"                 # wie viele Gäste einer Welle parallel
+patch_max_fail_percentage: 0        # 0 = beim ersten Fehler Welle stoppen
+
+# --- Proxmox-Hosts ----------------------------------------------------
+pve_reboot: auto                    # auto (nur bei neuem Kernel) | always | never
+pve_use_maintenance_mode: false     # true = ha-manager node-maintenance (PVE >= 7.3, HA nötig)
+pve_control_node_reboot_delay_min: 5
+
+# --- Benachrichtigung -------------------------------------------------
+# Leer lassen = keine Benachrichtigung. Funktioniert mit ntfy, Gotify (über
+# ntfy-kompatiblen Endpoint), Mattermost/Slack-Webhook (notify_format: json).
+notify_webhook_url: ""              # PLATZHALTER, z.B. https://ntfy.example.com/proxmox-patch
+notify_format: text                 # text | json
+notify_title_prefix: "[Proxmox-Patch]"

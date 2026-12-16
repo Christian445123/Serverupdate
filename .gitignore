@@ -1,0 +1,11 @@
+dist/
+*.zip
+__pycache__/
+*.pyc
+.env
+settings.json
+ansible/status/
+ansible/inventory/external.yml
+ansible/servers.json
+ansible/external.json
+*.log

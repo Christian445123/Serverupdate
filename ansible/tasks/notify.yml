@@ -1,0 +1,29 @@
+---
+# Benachrichtigung per Webhook. Aufruf mit: notify_subject, notify_body
+# Formate: apprise (Container in der VM) | discord | text (ntfy/Gotify) | json (Slack/Mattermost). Einstellungen im Panel (settings.json).
+# Zwischenmeldungen (z. B. "Welle gestartet") nur bei notify_on=always; notify_force=true sendet immer.
+- name: Benachrichtigung senden
+  ansible.builtin.uri:
+    url: "{{ notify_webhook_url }}"
+    method: POST
+    headers: "{{ {'Title': notify_title_prefix ~ ' ' ~ notify_subject} if notify_format == 'text' else {} }}"
+    url_username: "{{ 'admin' if notify_format == 'apprise' else omit }}"
+    url_password: "{{ apprise_password | default(omit) if notify_format == 'apprise' else omit }}"
+    force_basic_auth: "{{ notify_format == 'apprise' }}"
+    body_format: "{{ 'raw' if notify_format == 'text' else 'json' }}"
+    body: >-
+      {{ notify_body if notify_format == 'text'
+         else ({'title': notify_title_prefix ~ ' ' ~ notify_subject, 'body': notify_body, 'type': notify_type | default('info')}
+               if notify_format == 'apprise'
+               else {'content': ('**' ~ notify_title_prefix ~ ' ' ~ notify_subject ~ '**\n' ~ notify_body)[:1990]}
+               if notify_format == 'discord'
+               else {'text': '**' ~ notify_title_prefix ~ ' ' ~ notify_subject ~ '**\n' ~ notify_body}) }}
+    status_code: [200, 201, 202, 204]
+  delegate_to: localhost
+  run_once: true
+  become: false
+  check_mode: false
+  failed_when: false          # eine fehlgeschlagene Meldung darf das Patchen nicht abbrechen
+  when:
+    - notify_webhook_url | default('') | length > 0
+    - (notify_on | default('always')) == 'always' or (notify_force | default(false) | bool)

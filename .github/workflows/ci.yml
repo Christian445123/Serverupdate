@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bash-Syntax
+        run: |
+          for f in *.sh installer/*.sh ansible/scripts/*.sh ansible/docker/*.sh; do bash -n "$f"; done
+      - name: Python kompilieren
+        run: python -m py_compile ansible/scripts/*.py
+      - name: Ansible-Syntax
+        run: |
+          pip install "ansible-core>=2.18,<2.19"
+          cd ansible
+          for p in playbooks/*.yml; do ansible-playbook -i inventory/hosts.yml --syntax-check -e patch_week=1 -e target=example "$p"; done
+      - name: Installer bauen
+        run: bash build-installer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: install-ansible-proxmox
+          path: dist/install-ansible-proxmox.sh

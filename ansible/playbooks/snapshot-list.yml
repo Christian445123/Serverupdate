@@ -1,0 +1,53 @@
+---
+# =====================================================================
+#  Pre-Update-Snapshots aller Proxmox-Gäste einlesen -> status/snapshots.json
+#  (für den Tab "Snapshots" im Panel). Ändert nichts.
+#  Aufruf:  ansible-playbook playbooks/snapshot-list.yml
+# =====================================================================
+- name: Snapshots einlesen
+  hosts: patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual
+  gather_facts: false
+  tasks:
+    - name: Snapshots auflisten
+      ansible.builtin.command: >-
+        pvesh get /nodes/{{ hostvars[pve_node].pve_nodename | default(pve_node) }}/{{ guest_type }}/{{ vmid }}/snapshot
+        --output-format json
+      delegate_to: "{{ pve_node }}"
+      register: _snaps
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when:
+        - vmid is defined
+        - pve_node is defined
+        - not (external_server | default(false) | bool)
+
+    - name: Ergebnis je Gast
+      ansible.builtin.set_fact:
+        _snapinfo:
+          host: "{{ inventory_hostname }}"
+          vmid: "{{ vmid }}"
+          type: "{{ guest_type }}"
+          node: "{{ pve_node }}"
+          ok: "{{ (_snaps.rc | default(1)) == 0 }}"
+          error: "{{ '' if (_snaps.rc | default(1)) == 0 else (_snaps.stderr | default('') | truncate(200)) }}"
+          snapshots: >-
+            {{ ((_snaps.stdout | from_json) if (_snaps.rc | default(1)) == 0 else [])
+               | selectattr('name', 'match', snapshot_prefix | default('preupd') ~ '_')
+               | selectattr('snaptime', 'defined') | sort(attribute='snaptime') | list }}
+      when: _snaps.stdout is defined
+
+- name: Snapshot-Liste schreiben
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: status/snapshots.json
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/../status/snapshots.json"
+        mode: "0644"
+        content: >-
+          {{ {'generated': lookup('pipe', 'date -Iseconds'),
+              'retention_days': snapshot_retention_days | default(7) | int,
+              'guests': groups['all'] | map('extract', hostvars) | selectattr('_snapinfo', 'defined')
+                        | map(attribute='_snapinfo') | list} | to_nice_json }}
+      check_mode: false

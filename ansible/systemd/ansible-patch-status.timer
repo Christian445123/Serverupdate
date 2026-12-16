@@ -1,0 +1,9 @@
+[Unit]
+Description=status.json stündlich aktualisieren (nächste Termine)
+
+[Timer]
+OnCalendar=hourly
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

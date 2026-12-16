@@ -1,0 +1,6 @@
+[Unit]
+Description=Proxmox Patch-Management: Meldung über Apprise, wenn %i fehlschlägt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/ansible-patch/scripts/notify.py --unit %i

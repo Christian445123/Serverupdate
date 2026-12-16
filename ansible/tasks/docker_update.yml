@@ -1,0 +1,97 @@
+---
+# =====================================================================
+#  Docker-Container auf dem Host aktualisieren
+#  - Docker-Compose-Projekte: neue Images ziehen + Container neu erstellen
+#  - Einzelcontainer (docker run, ohne Compose): nur melden, nicht anfassen
+#  - Alte, ungenutzte Images löschen
+#  Der Snapshot vor dem Update (pre_update_backup.yml) sichert auch die
+#  Docker-Daten – Rollback per playbooks/rollback.yml.
+#
+#  Variablen:
+#    docker_update: true                  # pro Host abschaltbar
+#    docker_compose_exclude: [projekt]    # Compose-Projekte auslassen
+#    docker_image_prune: true
+# =====================================================================
+- name: "[Docker] Ist Docker installiert?"
+  ansible.builtin.command: docker compose version
+  register: _docker_compose
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "[Docker] Updates durchführen"
+  when: _docker_compose.rc == 0
+  block:
+    - name: "[Docker] Compose-Projekte ermitteln"
+      ansible.builtin.command: docker compose ls --all --format json
+      register: _compose_ls
+      changed_when: false
+      check_mode: false
+
+    - name: "[Docker] Projekte auswählen"
+      ansible.builtin.set_fact:
+        _compose_projects: >-
+          {{ (_compose_ls.stdout | default('[]', true) | from_json)
+             | rejectattr('Name', 'in', docker_compose_exclude | default([]))
+             | list }}
+
+    - name: "[Docker] Neue Images ziehen"
+      ansible.builtin.command: >-
+        docker compose -p {{ item.Name }}
+        {% for f in item.ConfigFiles.split(',') %}-f {{ f | quote }} {% endfor %}
+        pull --quiet
+      loop: "{{ _compose_projects }}"
+      loop_control:
+        label: "{{ item.Name }}"
+      register: _pull
+      changed_when: false
+
+    - name: "[Docker] Container mit neuen Images neu starten"
+      ansible.builtin.command: >-
+        docker compose -p {{ item.Name }}
+        {% for f in item.ConfigFiles.split(',') %}-f {{ f | quote }} {% endfor %}
+        up -d
+      loop: "{{ _compose_projects }}"
+      loop_control:
+        label: "{{ item.Name }}"
+      register: _up
+      changed_when: "'Recreate' in _up.stderr or 'Started' in _up.stderr"
+
+    - name: "[Docker] Warten bis Container stabil laufen"
+      ansible.builtin.pause:
+        seconds: 20
+      when: _up is changed
+
+    - name: "[Docker] Abgestürzte Container nach dem Update?"
+      ansible.builtin.command: docker compose -p {{ item.Name }} ps --status exited --status restarting --format "{% raw %}{{.Name}}{% endraw %}"
+      loop: "{{ _compose_projects }}"
+      loop_control:
+        label: "{{ item.Name }}"
+      register: _exited
+      changed_when: false
+      failed_when: _exited.stdout | length > 0
+      check_mode: false
+
+    - name: "[Docker] Einzelcontainer ohne Compose ermitteln"
+      ansible.builtin.command: docker ps --format json
+      register: _ps
+      changed_when: false
+      check_mode: false
+
+    - name: "[Docker] Hinweis auf Einzelcontainer"
+      ansible.builtin.debug:
+        msg: >-
+          Nicht automatisch aktualisiert (kein Compose):
+          {{ _standalone | join(', ') }} – Image manuell erneuern oder auf Compose umstellen.
+      vars:
+        _standalone: >-
+          {{ _ps.stdout_lines | map('from_json')
+             | rejectattr('Labels', 'search', 'com.docker.compose.project=')
+             | map(attribute='Names') | reject('match', '^ansible-') | list }}
+      when: _standalone | length > 0
+
+    - name: "[Docker] Alte Images entfernen"
+      ansible.builtin.command: docker image prune -f
+      register: _prune
+      changed_when: "'Total reclaimed space: 0B' not in _prune.stdout"
+      when: docker_image_prune | default(true) | bool

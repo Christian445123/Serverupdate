@@ -1,0 +1,32 @@
+# Einstellungen für die automatische Server-Erkennung (discover-inventory.py)
+# Wird bei der Installation als /opt/ansible-patch/discover.conf angelegt.
+
+# Proxmox-Hosts, von denen VMs/LXCs ausgelesen werden (mit Leerzeichen getrennt).
+# Bei einem Cluster reicht ein Knoten. Beispiel: PVE_HOSTS="192.168.1.10 192.168.1.11"
+PVE_HOSTS=""
+
+# Vor jedem Patch-Lauf Inventar neu erzeugen (1 = ja)
+AUTO_DISCOVER=1
+
+# SSH-Key der Ansible-VM automatisch in neue Gäste eintragen (1 = ja)
+PUSH_KEYS=1
+
+# In LXCs ohne SSH-Server automatisch openssh-server installieren (1 = ja)
+INSTALL_SSHD_LXC=1
+
+# Was passiert mit NEUEN Servern, die noch nicht über setup-servers
+# eingerichtet wurden? manual = nur manuell patchen (sicher), oder 1/2/3
+DEFAULT_WEEK=manual
+
+# Nur IPs aus diesem Netz verwenden (leer = alle), z.B. 192.168.1.0/24
+SUBNET=
+
+# Name der Ansible-VM
+ANSIBLE_VM_NAME=ansible01
+
+# Webserver-Gruppe (Modus w1/w2/w3 = Abschnitt 1/2/3):
+#   own    = jeder Abschnitt hat einen eigenen Termin (Web-Panel -> Zeitplan)  [Standard]
+#   weekly = Abschnitt N läuft direkt nach Welle N
+#   night  = alle drei Abschnitte nacheinander nach Welle WEB_WEEK
+WEB_SCHEDULE=own
+WEB_WEEK=2

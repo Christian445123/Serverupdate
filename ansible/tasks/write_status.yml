@@ -1,0 +1,54 @@
+---
+# Ergebnis je Server als JSON ablegen (für das Dashboard / status.json).
+# Erwartet: _targets (Liste der Hosts dieses Laufs), _run_label
+- name: Status-Verzeichnis anlegen
+  ansible.builtin.file:
+    path: "{{ playbook_dir }}/../status/hosts"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  check_mode: false
+
+- name: Status je Server schreiben
+  ansible.builtin.copy:
+    dest: "{{ playbook_dir }}/../status/hosts/{{ item }}.json"
+    mode: "0644"
+    content: >-
+      {{ {
+        'host': item,
+        'run': _run_label,
+        'time': lookup('pipe', 'date -Iseconds'),
+        'check_mode': ansible_check_mode,
+        'status': ('skipped' if hostvars[item].patch_data.skipped | default(false) else 'ok') if hostvars[item].patch_data is defined else 'error',
+        'message': hostvars[item].patch_result | default('FEHLER oder nicht erreicht – Log prüfen'),
+      } | combine(hostvars[item].patch_data | default({})) | to_nice_json }}
+  loop: "{{ _targets }}"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Verlauf je Server fortschreiben (für Panel -> Statistik)
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../status/history.jsonl"
+    create: true
+    mode: "0644"
+    insertafter: EOF
+    line: >-
+      {{ {
+        'host': item,
+        'run': _run_label,
+        'time': lookup('pipe', 'date -Iseconds'),
+        'status': ('skipped' if hostvars[item].patch_data.skipped | default(false) else 'ok') if hostvars[item].patch_data is defined else 'error',
+        'packages': hostvars[item].patch_data.packages | default(0) | int,
+        'reboot': hostvars[item].patch_data.reboot | default(''),
+        'duration': hostvars[item].patch_data.duration | default(none),
+        'steps': hostvars[item].patch_data.steps | default({}),
+      } | to_json }}
+  loop: "{{ _targets }}"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  when: not ansible_check_mode

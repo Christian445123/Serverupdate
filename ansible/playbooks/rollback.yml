@@ -1,0 +1,70 @@
+---
+# =====================================================================
+#  Rollback eines Gastes auf einen Pre-Update-Snapshot
+#
+#  Aufruf:
+#    ansible-playbook playbooks/rollback.yml -e target=prod-app01
+#    (ohne -e snapshot wird der NEUESTE preupd_* Snapshot genommen)
+#    ansible-playbook playbooks/rollback.yml -e target=prod-app01 -e snapshot=preupd_20261215_2200
+#    (Panel/run-patchweek --rollback übergibt -e confirm=JA, dann entfällt die Rückfrage)
+# =====================================================================
+- name: Rollback
+  hosts: "{{ target }}"
+  gather_facts: false
+
+  vars_prompt:
+    - name: confirm
+      prompt: "ROLLBACK von {{ target }} – alle Änderungen seit dem Snapshot gehen verloren. 'JA' eingeben"
+      private: false
+
+  tasks:
+    - name: Nur Proxmox-Gäste
+      ansible.builtin.assert:
+        that: vmid is defined and pve_node is defined
+        fail_msg: "{{ target }} ist kein Proxmox-Gast (extern) – kein Snapshot/Rollback möglich."
+
+    - name: Bestätigung prüfen
+      ansible.builtin.assert:
+        that: confirm == 'JA'
+        fail_msg: Abgebrochen.
+
+    - name: Snapshots auflisten
+      ansible.builtin.command: >-
+        pvesh get /nodes/{{ hostvars[pve_node].pve_nodename | default(pve_node) }}/{{ guest_type }}/{{ vmid }}/snapshot
+        --output-format json
+      delegate_to: "{{ pve_node }}"
+      register: _snaps
+      changed_when: false
+      check_mode: false
+
+    - name: Ziel-Snapshot bestimmen
+      ansible.builtin.set_fact:
+        _target_snap: >-
+          {{ snapshot | default(
+               (_snaps.stdout | from_json
+                | selectattr('name', 'match', snapshot_prefix ~ '_')
+                | selectattr('snaptime', 'defined') | sort(attribute='snaptime') | map(attribute='name') | list | last) | default('')) }}
+
+    - name: Snapshot vorhanden?
+      ansible.builtin.assert:
+        that: _target_snap | length > 0
+        fail_msg: "Kein Pre-Update-Snapshot für {{ target }} gefunden."
+
+    - name: Rollback ausführen
+      ansible.builtin.command: "{{ 'qm' if guest_type == 'qemu' else 'pct' }} rollback {{ vmid }} {{ _target_snap }}"
+      delegate_to: "{{ pve_node }}"
+      changed_when: true
+
+    - name: Gast starten
+      ansible.builtin.command: "{{ 'qm' if guest_type == 'qemu' else 'pct' }} start {{ vmid }}"
+      delegate_to: "{{ pve_node }}"
+      register: _start
+      changed_when: _start.rc == 0
+      failed_when: _start.rc != 0 and 'already running' not in _start.stderr
+
+    - name: Meldung
+      ansible.builtin.include_tasks: ../tasks/notify.yml
+      vars:
+        notify_subject: "ROLLBACK {{ target }}"
+        notify_body: "{{ target }} (VMID {{ vmid }}) auf {{ _target_snap }} zurückgesetzt."
+        notify_force: true

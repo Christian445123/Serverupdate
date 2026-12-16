@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Patch-Management</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2314b8a6'/%3E%3Cpath d='M9 17l5 5 9-11' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:dark;
+ --bg:#0b0f14;--side:#0f141b;--card:#141a22;--card2:#18202a;--line:#222b37;--line2:#2c3746;
+ --txt:#e7ecf2;--mut:#8a96a6;--dim:#5d6a7a;
+ --acc:#14b8a6;--acc2:#0d9488;--accbg:rgba(20,184,166,.12);
+ --ok:#22c55e;--okbg:rgba(34,197,94,.12);--warn:#f59e0b;--warnbg:rgba(245,158,11,.13);
+ --err:#f43f5e;--errbg:rgba(244,63,94,.13);--info:#60a5fa;--infobg:rgba(96,165,250,.12);
+ --r:12px;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 8px 24px rgba(0,0,0,.25)
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;font:14px/1.5 Inter,ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt);-webkit-font-smoothing:antialiased}
+a{color:var(--acc);text-decoration:none}
+code{font:12px ui-monospace,Consolas,monospace;background:var(--card2);padding:1px 6px;border-radius:5px;color:#cbd5e1}
+.app{display:grid;grid-template-columns:240px 1fr;min-height:100vh}
+/* Seitenleiste */
+aside{background:var(--side);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 8px 18px}
+.logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--acc),#0ea5e9);display:grid;place-items:center;box-shadow:0 6px 18px rgba(20,184,166,.35)}
+.brand b{display:block;font-size:15px;letter-spacing:.01em}.brand small{color:var(--mut);font-size:12px}
+nav a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;color:var(--mut);font-weight:500;transition:background .15s,color .15s}
+nav a svg{width:18px;height:18px;flex:none;opacity:.85}
+nav a:hover{background:var(--card);color:var(--txt)}
+nav a.on{background:var(--accbg);color:var(--acc)}
+nav a .cnt{margin-left:auto;font-size:11px;background:var(--errbg);color:var(--err);padding:1px 7px;border-radius:99px}
+.side-foot{margin-top:auto;display:flex;flex-direction:column;gap:10px;padding:12px 8px 0;border-top:1px solid var(--line)}
+.side-foot .row{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--mut)}
+/* Inhalt */
+main{padding:28px 34px 60px;max-width:1400px;width:100%}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:22px;flex-wrap:wrap}
+.head h1{margin:0;font-size:22px;font-weight:650;letter-spacing:-.01em}
+.head p{margin:4px 0 0;color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.card>.ch{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line)}
+.card>.ch h2{margin:0;font-size:14px;font-weight:600}
+.card>.cb{padding:16px 18px}
+.grid{display:grid;gap:16px}
+.tiles{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.tile{padding:16px 18px;position:relative;overflow:hidden}
+.tile .l{color:var(--mut);font-size:12px;font-weight:500;text-transform:uppercase;letter-spacing:.06em}
+.tile .v{font-size:30px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.tile .s{font-size:12px;color:var(--dim)}
+.tile::after{content:"";position:absolute;inset:auto 0 0 0;height:3px;background:var(--c,var(--line2))}
+.two{grid-template-columns:1.2fr 1fr}
+@media(max-width:1100px){.two{grid-template-columns:1fr}}
+@media(max-width:800px){.app{grid-template-columns:1fr}aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap}.side-foot{display:none}main{padding:20px}}
+/* Elemente */
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:550;white-space:nowrap}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.p-ok{background:var(--okbg);color:var(--ok)}.p-err{background:var(--errbg);color:var(--err)}.p-warn{background:var(--warnbg);color:var(--warn)}
+.p-info{background:var(--infobg);color:var(--info)}.p-mut{background:var(--card2);color:var(--mut)}.p-acc{background:var(--accbg);color:var(--acc)}
+.nodot::before{display:none}
+.badge{font-size:11px;padding:1px 7px;border-radius:6px;background:var(--card2);color:var(--mut);border:1px solid var(--line);text-transform:uppercase;letter-spacing:.04em}
+.mut{color:var(--mut)}.dim{color:var(--dim)}.r{text-align:right}
+button,.btn{font:inherit;font-weight:600;border:1px solid transparent;border-radius:9px;padding:8px 14px;cursor:pointer;background:var(--acc);color:#04201d;transition:filter .15s,background .15s,opacity .15s;display:inline-flex;align-items:center;gap:7px}
+button:hover{filter:brightness(1.08)}button:disabled{opacity:.4;cursor:not-allowed;filter:none}
+.ghost{background:var(--card2);color:var(--txt);border-color:var(--line2)}.ghost:hover{background:#1f2834}
+.danger{background:var(--err);color:#fff}
+select,input[type=text],input[type=search],input[type=time],input[type=datetime-local]{font:inherit;background:var(--bg);color:var(--txt);border:1px solid var(--line2);border-radius:9px;padding:7px 10px;outline:none}
+select:focus,input:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--accbg)}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:11px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:1}
+td{padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+tbody tr:hover td{background:rgba(255,255,255,.015)}
+tbody tr:last-child td{border-bottom:0}
+tr.changed td{background:rgba(20,184,166,.06)!important}
+tr.grp td{background:var(--card2);color:var(--mut);font-size:12px;font-weight:600;padding:7px 14px;letter-spacing:.03em}
+.name{font-weight:600}.sub{font-size:12px;color:var(--dim)}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 18px;border-bottom:1px solid var(--line)}
+.seg{display:inline-flex;background:var(--bg);border:1px solid var(--line2);border-radius:9px;padding:3px}
+.seg button{background:transparent;color:var(--mut);padding:5px 10px;border-radius:7px;font-weight:550}
+.seg button.on{background:var(--card2);color:var(--txt)}
+.list{display:flex;flex-direction:column}
+.li{display:flex;align-items:center;gap:12px;padding:11px 18px;border-bottom:1px solid var(--line)}
+.li:last-child{border-bottom:0}
+.li .when{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+.wk{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font-weight:700;background:var(--card2);color:var(--mut);flex:none}
+.li.next .wk{background:var(--accbg);color:var(--acc)}
+/* Aktionen */
+.actions{grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.act{padding:18px;display:flex;flex-direction:column;gap:12px}
+.act h3{margin:0;font-size:15px}.act p{margin:0;color:var(--mut);font-size:13px}
+.act .ctl{display:flex;gap:8px;margin-top:auto;flex-wrap:wrap}.act .ctl select{flex:1;min-width:0}
+.ico{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:var(--accbg);color:var(--acc)}
+.ico svg{width:20px;height:20px}
+.switch{display:inline-flex;align-items:center;gap:10px;cursor:pointer;user-select:none}
+.switch input{display:none}.switch i{width:38px;height:22px;border-radius:99px;background:var(--line2);position:relative;transition:background .15s}
+.switch i::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch input:checked+i{background:var(--acc)}.switch input:checked+i::after{transform:translateX(16px)}
+/* Log */
+.term{background:#070a0e;border-top:1px solid var(--line);padding:14px 18px;height:460px;overflow:auto;font:12.5px/1.55 ui-monospace,"Cascadia Code",Consolas,monospace;white-space:pre-wrap;word-break:break-word;color:#c8d1dc;border-radius:0 0 var(--r) var(--r)}
+.term .t{color:#e2e8f0;font-weight:700}.term .ok{color:#4ade80}.term .ch{color:#fbbf24}.term .er{color:#fb7185}.term .sk{color:#64748b}.term .hd{color:#5eead4}
+.empty{padding:40px 18px;text-align:center;color:var(--dim)}
+.spin{width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:sp .8s linear infinite;display:inline-block}
+@keyframes sp{to{transform:rotate(360deg)}}
+.skel{height:14px;border-radius:6px;background:linear-gradient(90deg,var(--card2),#1f2834,var(--card2));background-size:200% 100%;animation:sk 1.2s infinite}
+@keyframes sk{to{background-position:-200% 0}}
+/* Dialog + Toast */
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:50;backdrop-filter:blur(2px)}
+.modal .card{width:min(440px,92vw);padding:22px}.modal h3{margin:0 0 8px}.modal p{color:var(--mut);margin:0 0 18px}
+.modal .ctl{display:flex;justify-content:flex-end;gap:8px}
+#toasts{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;z-index:60}
+.toast{background:var(--card2);border:1px solid var(--line2);border-left:3px solid var(--acc);padding:10px 14px;border-radius:10px;box-shadow:var(--shadow);animation:in .2s}
+.toast.err{border-left-color:var(--err)}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+[hidden]{display:none!important}
+#runBanner{display:flex;align-items:center;gap:14px;padding:12px 18px;margin-bottom:20px;border-color:rgba(96,165,250,.45);background:linear-gradient(90deg,rgba(96,165,250,.14),rgba(96,165,250,.04))}
+#runBanner b{color:#bfdbfe}#runBanner .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pulse{width:12px;height:12px;border-radius:50%;background:var(--info);flex:none;box-shadow:0 0 0 0 rgba(96,165,250,.7);animation:pl 1.6s infinite}
+@keyframes pl{70%{box-shadow:0 0 0 10px rgba(96,165,250,0)}100%{box-shadow:0 0 0 0 rgba(96,165,250,0)}}
+.btn{text-decoration:none}
+.pbar{height:6px;border-radius:99px;background:rgba(255,255,255,.08);margin:7px 0 6px;overflow:hidden}.pbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--info),#93c5fd);border-radius:99px;transition:width .6s}
+.eta{font-size:13px;color:#dbeafe;font-weight:600;font-variant-numeric:tabular-nums}.eta small{color:var(--mut);font-weight:500}
+/* Kalender */
+.calhead{display:flex;align-items:center;gap:10px}.calhead h2{min-width:170px;text-align:center}
+.cal{display:grid;grid-template-columns:repeat(7,1fr)}
+.cal .dow{padding:9px 10px;font-size:11px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--line)}
+.cal .day{min-height:112px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px;display:flex;flex-direction:column;gap:4px;transition:background .12s}
+.cal .day:nth-child(7n){border-right:0}
+.cal .day.out{background:rgba(0,0,0,.18)}.cal .day.out .dn{color:var(--dim)}
+.cal .day.today .dn{background:var(--acc);color:#04201d;border-radius:6px;padding:0 6px}
+.cal .day.past{opacity:.55}
+.cal .day.drop{background:var(--accbg);outline:2px dashed var(--acc);outline-offset:-3px}
+.cal .dn{font-size:12px;font-weight:600;color:var(--mut);align-self:flex-start;padding:0 2px}
+.ev{border-radius:8px;padding:5px 8px;font-size:12px;line-height:1.3;cursor:grab;border:1px solid transparent;background:var(--evbg);color:var(--evc);border-left:3px solid var(--evc);user-select:none}
+.ev:active{cursor:grabbing}.ev b{display:block;font-size:12px}.ev small{opacity:.8}
+.ev.ovr{border-style:dashed;border-color:var(--evc);border-left-style:solid}
+.ev.done{cursor:default;opacity:.7}
+.w1{--evc:#2dd4bf;--evbg:rgba(45,212,191,.12)}.w2{--evc:#60a5fa;--evbg:rgba(96,165,250,.12)}.w3{--evc:#fbbf24;--evbg:rgba(251,191,36,.12)}.w4{--evc:#c084fc;--evbg:rgba(192,132,252,.13)}.ws{--evc:#f472b6;--evbg:rgba(244,114,182,.12)}
+.ev.web{margin-left:10px;position:relative}.ev.web::before{content:"↳";position:absolute;left:-11px;top:4px;color:var(--dim);font-size:11px}
+.ev.skip{opacity:.5;text-decoration:line-through}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut)}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--evc);margin-right:6px;vertical-align:-1px}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.rule{padding:14px;border-left:3px solid var(--evc)}.rule h3{margin:0 0 10px;font-size:14px}.rule .ctl{display:grid;grid-template-columns:90px 1fr;gap:6px}.rule .ctl input{grid-column:1/-1}.rule select,.rule input{min-width:0;width:100%}
+.pop{position:fixed;z-index:55;width:300px;padding:16px}.pop h3{margin:0 0 4px;font-size:15px}.pop .ctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.pop input{width:100%}
+.menu{position:fixed;z-index:56;min-width:220px;padding:6px;display:flex;flex-direction:column}
+.menu button{background:transparent;color:var(--txt);justify-content:flex-start;padding:8px 10px;border-radius:7px;font-weight:500}
+.menu button:hover{background:var(--card2);filter:none}.menu button.red{color:var(--err)}.menu .mh{padding:6px 10px 8px;font-size:12px;color:var(--mut);border-bottom:1px solid var(--line);margin-bottom:4px}
+.dots{background:transparent;color:var(--mut);padding:4px 9px;border:1px solid var(--line2);font-size:16px;line-height:1}.dots:hover{color:var(--txt);background:var(--card2)}
+.sm{padding:4px 10px;font-size:12px}
+.form{display:grid;grid-template-columns:200px 1fr;gap:14px 18px;align-items:center}.form label{color:var(--mut);font-size:13px}
+.form input[type=text],.form input[type=password],.form input[type=number],.form select{width:100%;max-width:520px}
+input[type=password],input[type=number]{font:inherit;background:var(--bg);color:var(--txt);border:1px solid var(--line2);border-radius:9px;padding:7px 10px;outline:none}
+.hint{font-size:12px;color:var(--dim);grid-column:2}
+#rbStop{margin-left:6px}
+textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:var(--txt);border:1px solid var(--line2);border-radius:9px;padding:8px 10px;outline:none;width:100%;max-width:520px;min-height:84px;resize:vertical}
+/* Statistik */
+.chart{display:flex;align-items:flex-end;gap:10px;height:200px;padding:8px 4px 0;border-bottom:1px solid #474747;position:relative}
+.chart .col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
+.chart .bar{width:min(42px,70%);background:#338ced;border-radius:4px 4px 0 0;min-height:0;transition:filter .1s}
+.chart .col:hover .bar{filter:brightness(1.2)}
+.chart .val{font-size:12px;color:var(--mut);margin-bottom:4px;font-variant-numeric:tabular-nums}
+.xlab{display:flex;gap:10px;padding:6px 4px 0}.xlab div{flex:1;text-align:center;font-size:12px;color:var(--mut);min-width:0}
+.xlab .er{color:var(--err);font-size:11.5px}
+.stack{display:flex;gap:2px;height:14px;min-width:160px;max-width:340px}
+.stack i{display:block;height:100%;border-radius:0}.stack i:first-child{border-radius:4px 0 0 4px}.stack i:last-child{border-radius:0 4px 4px 0}.stack i:only-child{border-radius:4px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut)}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.tip{position:fixed;z-index:60;pointer-events:none;background:var(--card2);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font-size:12.5px;box-shadow:var(--shadow);white-space:nowrap}
+.tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
+.ro [data-upd],.ro .dots,.ro #save,.ro #discard,.ro #rbStop,.ro nav a[data-t=settings],.ro nav a[data-t=run],.ro #snRead,.ro #snClean,.ro [data-rb],.ro #rf{display:none!important}
+</style></head><body>
+<div class="app">
+<aside>
+ <div class="brand"><div class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+  <div><b>Patch-Management</b><small>Proxmox · Ansible</small></div></div>
+ <nav>
+  <a href="#overview" data-t="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Übersicht</a>
+  <a href="#servers" data-t="servers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Server &amp; Plan<span class="cnt" id="navErr" hidden></span></a>
+  <a href="#plan" data-t="plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/></svg>Zeitplan</a>
+  <a href="#run" data-t="run"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 4v16l13-8z"/></svg>Updates starten</a>
+  <a href="#live" data-t="live"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Live vom Server</a>
+  <a href="#hist" data-t="hist"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Verlauf</a>
+  <a href="#stats" data-t="stats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Statistik</a>
+  <a href="#snaps" data-t="snaps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Snapshots</a>
+  <a href="#settings" data-t="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Einstellungen</a>
+ </nav>
+ <div class="side-foot">
+  <div class="row"><span>Lauf</span><span id="sideJob" class="pill p-mut">frei</span></div>
+  <div class="row"><span>Change-Freeze</span><label class="switch" title="Pausiert alle automatischen Läufe"><input type="checkbox" id="pause"><i></i></label></div>
+  <div class="row"><a href="#" id="stLink" target="_blank">status.json ↗</a><span class="dim" id="gen"></span></div>
+  <div class="row"><span class="dim" id="verTxt"></span><span class="pill p-info nodot" id="roPill" hidden title="Angemeldet als „ansicht“ – nur lesen">Nur lesen</span></div>
+ </div>
+</aside>
+<main>
+<div id="runBanner" class="card" hidden><span class="pulse"></span><div style="min-width:0;flex:1"><div style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap"><b id="rbTitle"></b><span id="rbEta" class="eta"></span></div><div class="pbar"><i id="rbBar"></i></div><div class="sub" id="rbSub"></div></div><a href="#live" class="btn ghost" style="margin-left:auto" title="Direkt auf dem Server mitschauen, Website-Status">Server live</a><a href="#run" class="btn ghost">Log</a><button class="ghost" id="rbStop" title="Der aktuelle Server wird noch fertig aktualisiert, danach endet der Lauf.">Lauf abbrechen</button></div>
+
+<!-- Übersicht -->
+<section id="s-overview">
+ <div class="head"><div><h1>Übersicht</h1><p id="ovSub">Stand der Updates aller Server</p></div>
+  <button class="ghost" onclick="loadOverview(true)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg>Aktualisieren</button></div>
+ <div id="freezeBanner" class="card" style="padding:12px 18px;margin-bottom:16px;border-color:var(--warn);background:var(--warnbg);color:var(--warn)" hidden>
+  Change-Freeze aktiv: automatische Läufe werden übersprungen. Manuelle Läufe sind weiter möglich.</div>
+ <div class="grid tiles" id="tiles"></div>
+ <div class="grid two" style="margin-top:16px">
+  <div class="card"><div class="ch"><h2>Nächste Wartungsfenster</h2><a href="#plan">Zeitplan ändern</a></div><div class="list" id="nextList"></div></div>
+  <div class="card"><div class="ch"><h2>Letzte Läufe</h2><a href="#hist">Alle anzeigen</a></div><div class="list" id="lastList"></div></div>
+ </div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Braucht Aufmerksamkeit</h2></div><div class="list" id="attn"></div></div>
+</section>
+
+<!-- Server & Plan -->
+<section id="s-servers" hidden>
+ <div class="head"><div><h1>Server &amp; Plan</h1><p>Update-Welle pro Server festlegen. Änderungen gelten ab dem nächsten Lauf.</p></div>
+  <div style="display:flex;gap:8px;align-items:center"><span class="mut" id="msg"></span><button class="ghost" id="discard" hidden>Verwerfen</button><button id="save" disabled>Änderungen speichern</button></div></div>
+ <div class="card">
+  <div class="toolbar">
+   <input type="search" id="q" placeholder="Server oder IP suchen …" style="width:240px">
+   <div class="seg" id="seg"><button data-f="all" class="on">Alle</button><button data-f="pve">Proxmox</button><button data-f="ext">Extern</button><button data-f="web">Webserver</button><button data-f="issue">Probleme</button></div>
+   <span style="flex:1"></span><span class="dim" id="rd"></span>
+   <button class="ghost" id="rf"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg>Proxmox neu einlesen</button>
+  </div>
+  <div style="overflow:auto"><table><thead><tr><th>Server</th><th>Adresse</th><th>Update-Welle</th><th>Letztes Ergebnis</th><th>SSH-Key</th><th>Nächster Termin</th><th></th></tr></thead>
+  <tbody id="tb"></tbody></table></div>
+ </div>
+ <p class="dim" style="font-size:12px;margin-top:12px">Termine der Wellen legst du unter <a href="#plan">Zeitplan</a> fest (Proxmox-Hosts = Welle 4, <span id="p4"></span>). Externe Server haben keinen Snapshot.
+ SSH-Keys und neue externe Server richtest du in der VM mit <code>setup-servers</code> bzw. <code>setup-servers --external</code> ein.</p>
+</section>
+
+<!-- Zeitplan -->
+<section id="s-plan" hidden>
+ <div class="head"><div><h1>Zeitplan</h1><p>Wellen und Webserver-Abschnitte per Ziehen auf einen anderen Tag verschieben, Klick für Uhrzeit oder Aussetzen. Gilt nur für diesen Monat.</p></div>
+  <div class="legend"><span class="w1"><i></i>Welle 1 · Pilot</span><span class="w2"><i></i>Welle 2 · Unkritisch</span><span class="w3"><i></i>Welle 3 · Kritisch</span><span class="w4"><i></i>Welle 4 · Proxmox-Hosts</span><span class="ws"><i></i>Webserver-Abschnitt</span></div></div>
+ <div class="card">
+  <div class="ch"><div class="calhead"><button class="ghost" id="calPrev">‹</button><h2 id="calTitle"></h2><button class="ghost" id="calNext">›</button><button class="ghost" id="calToday">Heute</button></div>
+   <span class="mut" id="calInfo"></span></div>
+  <div class="cal" id="cal"></div>
+ </div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Standard-Regel je Welle</h2><div style="display:flex;gap:8px;align-items:center"><span class="mut" id="ruleMsg"></span><button id="ruleSave" disabled>Regeln speichern</button></div></div>
+  <div class="cb"><div class="rules" id="rules"></div>
+  <p class="dim" style="font-size:12px;margin:12px 0 0">Die Regel bestimmt den Termin in jedem Monat. Verschobene Termine (gestrichelt) gelten nur für ihren Monat. Webserver-Abschnitte haben eigene Termine und lassen sich genauso verschieben. Fallen zwei Termine zusammen, laufen sie nacheinander. Ist die VM zum Termin aus, wird bis zu 60 Minuten später nachgeholt.</p></div></div>
+</section>
+
+<!-- Updates starten -->
+<section id="s-run" hidden>
+ <div class="head"><div><h1>Updates starten</h1><p>Läufe sofort ausführen. Es läuft immer nur ein Lauf gleichzeitig.</p></div>
+  <label class="switch"><input type="checkbox" id="chk"><i></i><span><b>Testlauf</b> <span class="mut">– nichts wird verändert</span></span></label></div>
+ <div class="grid actions">
+  <div class="card act"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></div>
+   <div><h3>Automatik</h3><p>Startet die Welle nach Kalenderwoche des Monats. Heute: <b id="today"></b></p></div>
+   <div class="ctl"><button data-a="auto">Jetzt starten</button></div></div>
+  <div class="card act"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h6"/></svg></div>
+   <div><h3>Bestimmte Welle</h3><p>Eine Update-Gruppe außerhalb ihres Termins ausführen.</p></div>
+   <div class="ctl"><select id="wk"><option value="1">Welle 1 – Pilot/Test</option><option value="2">Welle 2 – unkritisch</option><option value="3">Welle 3 – kritisch</option><option value="4">Welle 4 – Proxmox-Hosts</option><option value="web1">Webserver – Abschnitt 1</option><option value="web2">Webserver – Abschnitt 2</option><option value="web3">Webserver – Abschnitt 3</option></select><button data-a="week">Starten</button></div></div>
+  <div class="card act"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="7" rx="2"/><path d="M8 7.5h.01M4 15h16M4 19h10"/></svg></div>
+   <div><h3>Einzelner Server</h3><p>Für Server mit „nur manuell“ oder zum Nachholen.</p></div>
+   <div class="ctl"><select id="srv"></select><button data-a="manual">Patchen</button></div></div>
+  <div class="card act"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/></svg></div>
+   <div><h3>Werkzeuge</h3><p>Ohne Änderungen an den Servern (außer Aufräumen).</p></div>
+   <div class="ctl"><button class="ghost" data-a="report">Report</button><button class="ghost" data-a="discover">Erkennung</button><button class="ghost" data-a="cleanup">Snapshots aufräumen</button></div></div>
+ </div>
+ <div class="card" style="margin-top:16px">
+  <div class="ch"><h2 id="jl">Kein Lauf gestartet</h2><div style="display:flex;gap:10px;align-items:center"><span id="js"></span><label class="switch" style="font-size:12px"><input type="checkbox" id="follow" checked><i></i><span class="mut">Mitscrollen</span></label></div></div>
+  <div class="term" id="log"><span class="dim">Hier erscheint die Ausgabe, sobald ein Lauf startet.</span></div>
+ </div>
+</section>
+
+<!-- Live vom Server -->
+<section id="s-live" hidden>
+ <div class="head"><div><h1>Live vom Server</h1><p>Direkt per SSH auf dem Server mitschauen, was apt gerade macht, und prüfen, wann die Website wieder online ist.</p></div>
+  <label class="switch" title="Springt automatisch zum Server, der gerade gepatcht wird"><input type="checkbox" id="lvFollow" checked><i></i><span class="mut">dem laufenden Patch folgen</span></label></div>
+ <div class="card"><div class="toolbar">
+  <select id="lvHost" style="min-width:220px"></select>
+  <input type="text" id="lvUrl" placeholder="Website, z. B. https://meine-seite.at" style="flex:1;min-width:240px">
+  <button class="ghost" id="lvUrlSave">URL merken</button><span class="dim" id="lvAt"></span></div>
+  <div class="grid" style="grid-template-columns:1fr 1fr;padding:16px 18px;gap:16px">
+   <div class="card tile" id="lvSrv" style="--c:var(--line2)"><div class="l">Server</div><div class="v" style="font-size:22px" id="lvSrvV">–</div><div class="s" id="lvSrvS"></div></div>
+   <div class="card tile" id="lvWeb" style="--c:var(--line2)"><div class="l">Website</div><div class="v" style="font-size:22px" id="lvWebV">–</div><div class="s" id="lvWebS">Keine URL hinterlegt</div></div>
+  </div>
+  <div class="grid two" style="padding:0 18px 18px;gap:16px;grid-template-columns:1fr 1.6fr">
+   <div class="card"><div class="ch"><h2>Ereignisse</h2><span class="dim" style="font-size:12px">seit Öffnen der Seite</span></div><div class="list" id="lvEv" style="max-height:360px;overflow:auto"><div class="empty">Noch nichts passiert</div></div></div>
+   <div class="card"><div class="ch"><h2>apt / dpkg auf dem Server</h2><span id="lvBusy"></span></div><div class="term" id="lvLog" style="height:360px"><span class="dim">Server auswählen …</span></div></div>
+  </div></div>
+</section>
+
+<!-- Verlauf -->
+<section id="s-hist" hidden>
+ <div class="head"><div><h1>Verlauf</h1><p>Alle Läufe, auch die aus den Zeitplänen. Klick auf einen Lauf zeigt das Log.</p></div></div>
+ <div class="grid two" style="grid-template-columns:minmax(380px,1fr) 1.4fr;align-items:start">
+  <div class="card"><div style="max-height:70vh;overflow:auto"><table><thead><tr><th>Lauf</th><th>Start</th><th>Dauer</th><th>Ergebnis</th></tr></thead><tbody id="hb"></tbody></table></div></div>
+  <div class="card"><div class="ch"><h2 id="hlTitle">Log</h2></div><div class="term" id="hlog" style="height:70vh"><span class="dim">Lauf links auswählen.</span></div></div>
+ </div>
+</section>
+<!-- Statistik -->
+<section id="s-stats" hidden>
+ <div class="head"><div><h1>Statistik</h1><p>Updates, Fehler und Dauer je Server. So siehst du, welcher Server lange braucht und woran es liegt.</p></div>
+  <div class="seg" id="stSeg"><button data-m="3">3 Monate</button><button data-m="6" class="on">6 Monate</button><button data-m="12">12 Monate</button></div></div>
+ <div class="grid" id="stTiles" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))"></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Server-Updates pro Monat</h2><span class="dim" style="font-size:12px">ohne Testläufe · Fehler darunter in Rot</span></div>
+  <div class="cb" id="stChart"></div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Dauer je Server</h2><div class="legend" id="stLegend"></div></div>
+  <div style="overflow:auto"><table><thead><tr><th>Server</th><th>Updates</th><th>Fehlerquote</th><th>Ø Dauer</th><th>Längster Lauf</th><th>Wo die Zeit hingeht (Ø)</th><th>Langsamster Schritt</th></tr></thead><tbody id="stb"></tbody></table></div></div>
+ <p class="dim" style="font-size:12px;margin-top:12px">Gezählt wird ab Version 1.1 (Datei <code>status/history.jsonl</code>). „Neustart + Prüfung“ enthält das Warten auf den Server nach dem Neustart.</p>
+</section>
+<!-- Snapshots -->
+<section id="s-snaps" hidden>
+ <div class="head"><div><h1>Snapshots &amp; Rollback</h1><p>Sicherungen, die vor jedem Update automatisch angelegt werden (nur Proxmox-Gäste, nicht extern).</p></div>
+  <div style="display:flex;gap:8px;align-items:center"><span class="mut" id="snInfo"></span><button class="ghost" id="snRead">Neu einlesen</button><button class="ghost" id="snClean">Alte aufräumen</button></div></div>
+ <div class="card"><div style="overflow:auto"><table><thead><tr><th>Server</th><th>Snapshot</th><th>Angelegt</th><th>Wird gelöscht</th><th></th></tr></thead><tbody id="snb"></tbody></table></div></div>
+ <p class="dim" style="font-size:12px;margin-top:12px">Rollback setzt den Gast auf den Stand des Snapshots zurück und startet ihn neu. Alle Änderungen seit dem Snapshot gehen verloren, auch Daten.</p>
+</section>
+
+<!-- Einstellungen -->
+<section id="s-settings" hidden>
+ <div class="head"><div><h1>Einstellungen</h1><p>Gilt ab dem nächsten Lauf.</p></div></div>
+ <div class="card"><div class="ch"><h2>Benachrichtigung</h2><span id="nState"></span></div><div class="cb form">
+  <label for="nUrl">Webhook-URL</label><input type="text" id="nUrl" placeholder="https://discord.com/api/webhooks/…" autocomplete="off">
+  <div class="hint" id="nUrlHint">Discord: Servereinstellungen → Integrationen → Webhooks → URL kopieren. Leer lassen und speichern = aus.</div>
+  <div class="hint" id="nApp" hidden>Ziele (Discord, Telegram, Mail, Pushover …) trägst du in Apprise ein: <a id="nAppLink" target="_blank">Apprise öffnen ↗</a>, Konfiguration <code>patch</code>, Login <code>admin</code> + <code>APPRISE_PASSWORD</code> aus <code>/opt/ansible-ui/.env</code>. fail2ban meldet Sperren ebenfalls dorthin.</div>
+  <label for="nFmt">Dienst</label><select id="nFmt"><option value="apprise">Apprise (Container in der VM, empfohlen)</option><option value="discord">Discord direkt</option><option value="text">ntfy / Gotify</option><option value="json">Slack / Mattermost</option></select>
+  <label for="nOn">Wann melden</label><select id="nOn"><option value="error">nur bei Fehlern und Abbruch</option><option value="always">bei jedem Lauf (mit Zusammenfassung)</option><option value="never">nie</option></select>
+  <span></span><div style="display:flex;gap:8px"><button id="nSave">Speichern</button><button class="ghost" id="nTest">Testnachricht senden</button></div>
+ </div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>E-Mail-Benachrichtigung</h2><span id="emState"></span></div><div class="cb form">
+  <label for="emSmtp">SMTP-Server / Port</label><div style="display:flex;gap:8px;max-width:520px"><input type="text" id="emSmtp" placeholder="z. B. smtp.gmail.com, mail.deinedomain.at" style="flex:1" autocomplete="off"><input type="number" id="emPort" placeholder="587" style="width:100px"></div>
+  <div class="hint">Port 587 = STARTTLS (Standard), 465 = SSL.</div>
+  <label for="emUser">SMTP-Benutzer</label><input type="text" id="emUser" placeholder="leer = Absender-Adresse" autocomplete="off">
+  <label for="emPw">SMTP-Passwort</label><input type="password" id="emPw" autocomplete="new-password" placeholder="bei Gmail: App-Passwort">
+  <label for="emAcc">Absender</label><input type="text" id="emAcc" placeholder="z. B. patch@deinedomain.at" autocomplete="off">
+  <label for="emTo">Empfänger</label><input type="text" id="emTo" placeholder="leer = an den Absender; mehrere mit Komma">
+  <div class="hint">Mail kommt bei Fehlern, Abbrüchen, hängenden Updates, abgestürzten Diensten und fail2ban-Sperren (versendet über den Apprise-Container, das Passwort liegt nur dort).</div>
+  <span></span><div style="display:flex;gap:8px"><button id="emSave">E-Mail speichern</button><button class="ghost" id="emTest">Test-Mail senden</button><button class="ghost" id="emDel" hidden>E-Mail entfernen</button></div>
+ </div></div>
+ <div class="card" style="margin-top:16px" id="apCard"><div class="ch"><h2>Apprise-Ziele</h2><span id="apState"></span></div><div class="cb form">
+  <label>Aktuell</label><div id="apList" class="mut">–</div>
+  <label for="apUrls">Neue Ziele</label><textarea id="apUrls" placeholder="discord://WEBHOOK_ID/WEBHOOK_TOKEN&#10;tgram://BOT_TOKEN/CHAT_ID&#10;mailtos://user:passwort@gmail.com"></textarea>
+  <div class="hint">Eine Adresse pro Zeile. Speichern <b>ersetzt</b> alle bisherigen Ziele. Discord-Webhook <code>https://discord.com/api/webhooks/123/abc</code> wird zu <code>discord://123/abc</code>. Alle Dienste: <a href="https://appriseit.com/services/" target="_blank">appriseit.com/services ↗</a>. Hierhin gehen Patch-Fehler, Abbrüche, abgestürzte Dienste und fail2ban-Sperren.</div>
+  <span></span><div style="display:flex;gap:8px"><button id="apSave">Ziele speichern</button><button class="ghost" id="apTest">Testnachricht senden</button></div>
+ </div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Snapshots</h2></div><div class="cb form">
+  <label for="sRet">Aufbewahrung (Tage)</label><input type="number" id="sRet" min="1" max="90" style="width:110px">
+  <div class="hint">Ältere Pre-Update-Snapshots löscht der Aufräum-Lauf (So 03:00). Snapshots belegen Speicher auf dem Proxmox-Storage.</div>
+  <span></span><div><button id="sSave">Speichern</button></div>
+ </div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>System aktualisieren</h2><span id="suState"></span></div><div class="cb form">
+  <label>Installiert</label><div><b id="suVer">–</b> <span class="dim" id="suLast"></span></div>
+  <label for="suRepo">GitHub-Repository</label><input type="text" id="suRepo" placeholder="besitzer/name oder https://github.com/besitzer/name" autocomplete="off">
+  <label for="suRef">Version</label><input type="text" id="suRef" placeholder="latest" style="width:220px" autocomplete="off">
+  <div class="hint"><code>latest</code> = neueste Release (ohne Releases: Standard-Branch). Oder ein Branch/Tag wie <code>main</code> bzw. <code>v1.2.0</code>.</div>
+  <label for="suTok">Token (nur privat)</label><input type="password" id="suTok" autocomplete="new-password" placeholder="nur für private Repositories (Fine-grained, Contents: Read)">
+  <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="ghost" id="suSave">Quelle speichern</button><button class="ghost" id="suCheck">Nach Updates suchen</button><button id="suRun">Jetzt aktualisieren</button></div>
+  <label>Neueste Version</label><div id="suLatest" class="mut">–</div>
+  <label for="suFile">Oder Datei einspielen</label><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="file" id="suFile" accept=".sh,.zip,.gz,.tgz"><button class="ghost" id="suUp">Hochladen und einspielen</button></div>
+  <div class="hint"><code>install-ansible-proxmox.sh</code>, ein ZIP des Repositorys oder ein <code>.tar.gz</code>. Server-Einstellungen, Zeitplan, Inventar, Verlauf und Passwörter bleiben erhalten. Vorher wird der Code gesichert. Läuft nie während eines Patch-Laufs, das Panel startet dabei kurz neu.</div>
+  <label>Sicherungen</label><div id="suBackups" class="mut">–</div>
+ </div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Nur-Lesen-Zugang</h2><span id="voState"></span></div><div class="cb form">
+  <label for="voPw">Passwort</label><input type="password" id="voPw" autocomplete="new-password" placeholder="mindestens 8 Zeichen">
+  <div class="hint">Benutzer <code>ansicht</code>. Sieht Übersicht, Plan, Zeitplan, Live, Verlauf, Statistik und Snapshots, kann aber nichts starten oder ändern.</div>
+  <span></span><div style="display:flex;gap:8px"><button id="voSave">Zugang setzen</button><button class="ghost" id="voDel" hidden>Zugang entfernen</button></div>
+ </div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Panel-Passwort</h2></div><div class="cb form">
+  <label for="pw1">Neues Passwort</label><input type="password" id="pw1" autocomplete="new-password">
+  <label for="pw2">Wiederholen</label><input type="password" id="pw2" autocomplete="new-password">
+  <div class="hint">Mindestens 10 Zeichen. Danach fragt der Browser neu nach dem Login (Benutzer admin).</div>
+  <span></span><div><button id="pwSave">Passwort ändern</button></div>
+ </div></div>
+</section>
+</main></div>
+<div id="toasts"></div>
+
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const MODES={"1":"Welle 1 – Pilot/Test","2":"Welle 2 – unkritisch","3":"Welle 3 – kritisch","web1":"Webserver – Abschnitt 1","web2":"Webserver – Abschnitt 2","web3":"Webserver – Abschnitt 3","manual":"nur manuell","never":"nie"};
+const WD=['So','Mo','Di','Mi','Do','Fr','Sa'];
+const fdt=t=>{if(!t)return'–';const d=new Date(t);return isNaN(d)?t:`${WD[d.getDay()]} ${d.toLocaleDateString('de-AT',{day:'2-digit',month:'2-digit',year:'numeric'})} ${d.toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'})}`};
+const rel=t=>{if(!t)return'';const s=(new Date(t)-Date.now())/1000,a=Math.abs(s);const u=a<3600?[Math.round(a/60),'Min.']:a<86400?[Math.round(a/3600),'Std.']:[Math.round(a/86400),a<172800?'Tag':'Tagen'];return s>0?`in ${u[0]} ${u[1]}`:`vor ${u[0]} ${u[1]}`};
+const dur=(a,b)=>{if(!a||!b)return'–';const m=Math.round((new Date(b)-new Date(a))/60000);return m<1?'< 1 Min.':m<60?m+' Min.':Math.floor(m/60)+' Std. '+(m%60)+' Min.'};
+function toast(t,err){const d=document.createElement('div');d.className='toast'+(err?' err':'');d.textContent=t;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4500)}
+function ask(title,text,okLabel,danger){return new Promise(res=>{const m=document.createElement('div');m.className='modal';
+ m.innerHTML=`<div class="card"><h3>${esc(title)}</h3><p>${esc(text)}</p><div class="ctl"><button class="ghost">Abbrechen</button><button class="${danger?'danger':''}">${esc(okLabel)}</button></div></div>`;
+ const [c,o]=m.querySelectorAll('button');c.onclick=()=>{m.remove();res(false)};o.onclick=()=>{m.remove();res(true)};m.onclick=e=>{if(e.target===m){m.remove();res(false)}};document.body.appendChild(m);o.focus()})}
+async function api(p,o){const r=await fetch(p,o);let d;try{d=await r.json()}catch{d={}}if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+function pillResult(l){if(!l)return'<span class="pill p-mut">noch nie</span>';
+ if(l.status==='skipped')return`<span class="pill p-mut">ausgelassen</span> <span class="dim">Ausnahme-Tag</span><div class="sub">${fdt(l.time)}</div>`;
+ const st=l.status==='ok'?'<span class="pill p-ok">OK</span>':'<span class="pill p-err">Fehler</span>';
+ const pk=l.packages!=null&&l.packages!==''?` <span class="dim">${esc(l.packages)} Pakete</span>`:'';
+ const rb=l.reboot==='pending'?' <span class="pill p-warn">Neustart offen</span>':'';
+ return `${st}${pk}${rb}<div class="sub">${fdt(l.time)}</div>`}
+$('#stLink').href=`http://${location.hostname}:8088/status.json`;
+
+/* ---------- Übersicht ---------- */
+let OV=null;
+async function loadOverview(force){
+ if(!OV)$('#tiles').innerHTML=Array(6).fill('<div class="card tile"><div class="skel" style="width:60%"></div><div class="skel" style="width:40%;height:28px;margin-top:10px"></div></div>').join('');
+ try{OV=await api('api/overview'+(force?'?refresh=1':''))}catch(e){$('#tiles').innerHTML=`<div class="card tile" style="grid-column:1/-1;color:var(--err)">Fehler: ${esc(e.message)}</div>`;return}
+ const s=OV.summary||{};
+ const T=[['Server',s.servers,'gesamt','var(--info)'],['Erfolgreich',s.ok,'letzter Lauf OK','var(--ok)'],['Fehler',s.error,'letzter Lauf fehlgeschlagen',s.error?'var(--err)':null],
+  ['Neustart offen',s.reboot_pending,'nicht automatisch neu gestartet',s.reboot_pending?'var(--warn)':null],['Noch nie gepatcht',s.never_patched,'seit Einrichtung',null],['SSH-Key fehlt',s.key_missing,'werden übersprungen',s.key_missing?'var(--err)':null]];
+ $('#tiles').innerHTML=T.map(([l,v,sub,c])=>`<div class="card tile" style="--c:${c||'var(--line2)'}"><div class="l">${l}</div><div class="v">${v??0}</div><div class="s">${sub}</div></div>`).join('');
+ const nr=OV.next_runs||{},cnt=OV.counts||{};
+ const items=[1,2,3,4].map(w=>({w,k:String(w),t:nr['week_'+w]})).concat([1,2,3].filter(n=>cnt['web'+n]).map(n=>({w:'W'+n,k:'web'+n,t:nr['web_'+n]}))).filter(x=>x.t).sort((a,b)=>new Date(a.t)-new Date(b.t));
+ const lbl={'1':'Welle 1 · Pilot / Test','2':'Welle 2 · Unkritisch','3':'Welle 3 · Kritisch (einzeln)','4':'Welle 4 · Proxmox-Hosts','web1':'Webserver · Abschnitt 1','web2':'Webserver · Abschnitt 2','web3':'Webserver · Abschnitt 3'};
+ $('#nextList').innerHTML=items.map((x,i)=>`<div class="li ${i?'':'next'}"><div class="wk">${x.w}</div><div><div class="name">${lbl[x.k]}</div><div class="sub">${cnt[x.k]??0} Server</div></div><div class="when"><div>${fdt(x.t)}</div><div class="sub">${rel(x.t)}</div></div></div>`).join('')||'<div class="empty">Keine Termine</div>';
+ 
+ const runs=(OV.last_runs||[]).slice(0,6);
+ $('#lastList').innerHTML=runs.map(r=>`<div class="li"><span class="pill ${r.result==='ok'?'p-ok':r.result==='stopped'?'p-warn':'p-err'} nodot" style="width:62px;justify-content:center">${r.result==='ok'?'OK':r.result==='stopped'?'Stopp':'Fehler'}</span><div><div class="name">${esc(r.run)}${r.check?' <span class="badge">Test</span>':''}</div><div class="sub">Dauer ${dur(r.start,r.end)}</div></div><div class="when"><div>${fdt(r.start)}</div><div class="sub">${rel(r.start)}</div></div></div>`).join('')||'<div class="empty">Noch keine Läufe</div>';
+ const at=(OV.servers||[]).filter(x=>(x.last&&x.last.status!=='ok')||(x.last&&x.last.reboot==='pending')||(!x.key_ok&&x.mode!=='never'));
+ $('#attn').innerHTML=at.map(x=>`<div class="li"><div><div class="name">${esc(x.name)}</div><div class="sub">${esc(x.ip||'')}</div></div><div style="margin-left:auto;display:flex;gap:6px">${!x.key_ok&&x.mode!=='never'?'<span class="pill p-err">SSH-Key fehlt</span>':''}${x.last&&x.last.status!=='ok'?'<span class="pill p-err">letzter Lauf fehlgeschlagen</span>':''}${x.last&&x.last.reboot==='pending'?'<span class="pill p-warn">Neustart offen</span>':''}${x.last&&x.last.reboot==='pending'&&x.mode!=='4'?`<button class="ghost sm" data-reboot="${esc(x.name)}">Jetzt neu starten</button>`:''}${x.mode!=='4'?`<button class="dots" data-menu="${esc(x.name)}" title="Aktionen">⋯</button>`:''}</div></div>`).join('')||'<div class="empty">✓ Alles in Ordnung</div>';
+ bindMenus('#attn');$$('#attn [data-reboot]').forEach(b=>b.onclick=()=>srvAction('reboot',b.dataset.reboot));
+ $('#navErr').hidden=!s.error;$('#navErr').textContent=s.error||'';
+ $('#freezeBanner').hidden=!s.paused;$('#pause').checked=!!s.paused;
+ $('#gen').textContent=OV.generated?new Date(OV.generated).toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'}):'';
+ $('#verTxt').textContent=OV.version?'Version '+OV.version:'';
+ setJobSide(OV.job)}
+$('#pause').onchange=async e=>{const on=e.target.checked;
+ if(on&&!await ask('Change-Freeze aktivieren?','Alle automatischen Update-Läufe werden übersprungen, bis du ihn wieder ausschaltest.','Aktivieren')){e.target.checked=false;return}
+ try{await api('api/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on})});toast(on?'Change-Freeze aktiv':'Change-Freeze aufgehoben');loadOverview()}catch(x){toast(x.message,1);e.target.checked=!on}};
+
+/* ---------- Server & Plan ---------- */
+let rows=[],orig={},filt='all',loadingSrv=false,WEB={WEB_SCHEDULE:'own',WEB_WEEK:'2'};const key=r=>r.kind+':'+r.id;
+function renderServers(){const q=$('#q').value.toLowerCase();const tb=$('#tb');
+ if(!rows.length){tb.innerHTML='<tr><td colspan="7" class="empty">Keine Server gefunden</td></tr>';return}
+ const wl=n=>WEB.WEB_SCHEDULE==='night'?`alle Abschnitte mit Welle ${WEB.WEB_WEEK}`:WEB.WEB_SCHEDULE==='weekly'?`läuft mit Welle ${n}`:'eigener Termin im Zeitplan';
+ const groups=[['1','Welle 1 · Pilot / Test'],['2','Welle 2 · Unkritisch'],['3','Welle 3 · Kritisch (einzeln)'],['web1',`Webserver · Abschnitt 1 (${wl(1)})`],['web2',`Webserver · Abschnitt 2 (${wl(2)})`],['web3',`Webserver · Abschnitt 3 (${wl(3)})`],['manual','Nur manuell'],['never','Nie automatisch']];
+ let html='';
+ for(const [g,gl] of groups){const list=rows.filter(r=>orig[key(r)]===g).filter(r=>!q||(r.name+' '+r.ip).toLowerCase().includes(q))
+  .filter(r=>filt==='all'||(filt==='pve'&&r.kind==='pve')||(filt==='ext'&&r.kind==='ext')||(filt==='web'&&orig[key(r)].startsWith('web'))||(filt==='issue'&&(r.key_ok===false||(r.last&&r.last.status==='error')||r.new)));
+  if(!list.length)continue;html+=`<tr class="grp"><td colspan="7">${gl} <span class="dim">· ${list.length}</span></td></tr>`;
+  for(const r of list){const ch=orig[key(r)]!==r.mode;
+   const sel=r.self?'<span class="pill p-acc nodot">Welle 1 · Ansible-VM</span>':`<select data-k="${esc(key(r))}">${Object.entries(MODES).map(([k,v])=>`<option value="${k}" ${k==r.mode?'selected':''}>${v}</option>`).join('')}</select>`;
+   const k=r.mode==='never'?'<span class="dim">–</span>':(r.key_ok===false?'<span class="pill p-err">fehlt</span>':(r.key_ok===null?'<span class="pill p-warn">neu</span>':'<span class="pill p-ok">ok</span>'));
+   const nx=r.mode==='manual'?'<span class="dim">auf Befehl</span>':r.mode==='never'?'<span class="dim">–</span>':(r.next?`${esc(r.next)}`:'<span class="dim">–</span>');
+   html+=`<tr class="${ch?'changed':''}"><td><div class="name">${esc(r.name)} ${r.new?'<span class="pill p-warn nodot">neu</span>':''}</div><div class="sub"><span class="badge">${esc(r.type)}</span> ${esc(r.user)}</div>${optTags(r)}</td><td><code>${esc(r.ip)}</code></td><td>${sel}</td><td>${pillResult(r.last)}</td><td>${k}</td><td>${nx}</td><td class="r" style="white-space:nowrap">${r.self?'':`${r.mode!=='never'&&r.key_ok!==false?`<button class="ghost sm" data-upd="${esc(r.name)}" title="Diesen Server sofort aktualisieren (egal welche Welle)">Jetzt updaten</button> `:''}<button class="dots" data-menu="${esc(r.name)}" title="Weitere Aktionen">⋯</button>`}</td></tr>`}}
+ tb.innerHTML=html||'<tr><td colspan="7" class="empty">Kein Server passt zum Filter</td></tr>';
+ bindMenus('#tb');$$('#tb [data-upd]').forEach(b=>b.onclick=()=>srvAction('server',b.dataset.upd));$$('#tb select').forEach(s=>s.onchange=()=>{const r=rows.find(x=>key(x)===s.dataset.k);r.mode=s.value;s.closest('tr').classList.toggle('changed',orig[key(r)]!==r.mode);updSave()});updSave()}
+function updSave(){const c=rows.filter(r=>orig[key(r)]!==r.mode).length;$('#save').disabled=!c;$('#discard').hidden=!c;$('#save').textContent=c?`${c} Änderung${c>1?'en':''} speichern`:'Änderungen speichern'}
+async function loadServers(refresh){if(loadingSrv)return;loadingSrv=true;const tb=$('#tb');
+ if(refresh||!rows.length)tb.innerHTML=`<tr><td colspan="7" class="empty"><span class="spin"></span>&nbsp; ${refresh?'Lese Proxmox neu aus … (kann bis zu 1 Minute dauern)':'Lade Server …'}</td></tr>`;
+ try{const d=await api('api/servers'+(refresh?'?refresh=1':''));rows=d.servers;WEB=d.web||WEB;orig={};rows.forEach(x=>orig[key(x)]=x.mode);
+  $('#p4').textContent='nächster Termin '+(d.proxmox_next||'–');$('#rd').textContent='Proxmox gelesen um '+d.read_at;renderServers();fillSrv()}
+ catch(e){tb.innerHTML=`<tr><td colspan="7" style="color:var(--err);white-space:pre-wrap;padding:20px">Fehler beim Laden: ${esc(e.message)}</td></tr>`}
+ finally{loadingSrv=false}}
+$('#q').oninput=renderServers;$('#rf').onclick=()=>loadServers(true);
+$$('#seg button').forEach(b=>b.onclick=()=>{$$('#seg button').forEach(x=>x.classList.toggle('on',x===b));filt=b.dataset.f;renderServers()});
+$('#discard').onclick=()=>{rows.forEach(r=>r.mode=orig[key(r)]);renderServers()};
+$('#save').onclick=async()=>{const b=$('#save');b.disabled=true;b.innerHTML='<span class="spin"></span> Speichere …';
+ const changes=rows.filter(r=>orig[key(r)]!==r.mode).map(r=>({kind:r.kind,id:r.id,mode:r.mode}));
+ try{await api('api/servers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({changes})});toast(`${changes.length} Änderung(en) gespeichert`);await loadServers();loadOverview()}
+ catch(e){toast('Fehler: '+e.message,1);updSave()}};
+window.onbeforeunload=e=>{if(rows.some(r=>orig[key(r)]!==r.mode)){e.preventDefault();return''}};
+
+/* ---------- Updates starten ---------- */
+const day=new Date().getDate();$('#today').textContent=`${day}. → `+(day>28?'Puffer (nur Aufräumen)':'Welle '+Math.ceil(day/7));
+function fillSrv(){$('#srv').innerHTML='<option value="">alle „nur manuell“</option>'+rows.filter(r=>!r.self&&r.mode!=='never').sort((a,b)=>a.name.localeCompare(b.name)).map(r=>`<option>${esc(r.name)}</option>`).join('')}
+function colorLog(t){return esc(t).split('\n').map(l=>{
+ if(/^(PLAY|TASK|RUNNING HANDLER|PLAY RECAP)\b/.test(l))return`<span class="t">${l}</span>`;
+ if(/^(fatal|failed|ERROR|FEHLER)|unreachable=[1-9]|failed=[1-9]|\bFAILED\b/.test(l))return`<span class="er">${l}</span>`;
+ if(/^changed:/.test(l))return`<span class="ch">${l}</span>`;if(/^ok:/.test(l))return`<span class="ok">${l}</span>`;
+ if(/^(skipping|included):/.test(l))return`<span class="sk">${l}</span>`;if(/^(===|\[discover\])/.test(l))return`<span class="hd">${l}</span>`;return l}).join('\n')}
+function setJobSide(j){const e=$('#sideJob');if(!j)return;e.className='pill '+(j.running?'p-info':'p-mut');e.innerHTML=j.running?'läuft':'frei';
+ document.title=(j.running?'● ':'')+'Patch-Management'}
+let timer=null,lastLen=-1,wasRun=false;
+function mins(t){if(!t)return'';const m=Math.max(0,Math.round((Date.now()-new Date(t))/60000));return m<60?m+' Min.':Math.floor(m/60)+' Std. '+(m%60)+' Min.'}
+function etaTxt(p){if(!p||p.eta_min==null)return'';const end=new Date(Date.now()+p.eta_min*60000);
+ return `${p.done}/${p.total} Server · noch ca. ${p.eta_min<60?p.eta_min+' Min.':Math.floor(p.eta_min/60)+' Std. '+(p.eta_min%60)+' Min.'} <small>(fertig ~${end.toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'})}${p.estimated?', Schätzung':''})</small>`}
+function updBanner(j){const b=$('#runBanner');b.hidden=!j.running;if(!j.running)return;
+ $('#rbTitle').textContent=(j.stopping?'Wird abgebrochen: ':'Patch läuft: ')+j.label;const sb=$('#rbStop');if(!sb.querySelector('.spin')){sb.dataset.stopping=j.stopping?'1':'';sb.textContent=j.stopping?'Sofort abbrechen …':'Lauf abbrechen';sb.classList.toggle('danger',!!j.stopping);sb.classList.toggle('ghost',!j.stopping)}$('#rbEta').innerHTML=etaTxt(j.progress);
+ const p=j.progress||{};$('#rbBar').style.width=(p.total?Math.max(3,Math.round(100*p.done/p.total)):3)+'%';
+ $('#rbSub').textContent=`seit ${j.since?new Date(j.since).toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'})+' ('+mins(j.since)+')':j.started}`+(j.host?` · gerade: ${j.host}`:'')+(j.task?` – ${j.task}`:'')+(j.source==='extern'?' · gestartet vom Zeitplan/Konsole':'')}
+async function poll(){let j;try{j=await api('api/job')}catch(e){return}
+ setJobSide(j);updBanner(j);$('#jl').textContent=j.label?`${j.label} · gestartet ${j.started}`+(j.running&&j.host?` · gerade: ${j.host}${j.task?' – '+j.task:''}`:''):'Kein Lauf gestartet';
+ $('#js').innerHTML=j.running?'<span class="pill p-info"><span class="spin" style="width:10px;height:10px"></span> läuft</span>':(j.rc==null?'':(j.rc===0?'<span class="pill p-ok">erfolgreich</span>':j.rc===130?'<span class="pill p-warn">abgebrochen</span>':`<span class="pill p-err">Fehler (rc=${j.rc})</span>`));
+ if(j.log&&j.log.length!==lastLen){lastLen=j.log.length;const L=$('#log');L.innerHTML=colorLog(j.log);if($('#follow').checked)L.scrollTop=L.scrollHeight}
+ $$('#s-run button[data-a]').forEach(b=>b.disabled=j.running);clearTimeout(timer);
+ if(j.running){wasRun=true;if(location.hash==='#run')timer=setTimeout(poll,1500)}else if(wasRun){wasRun=false;loadOverview();toast(j.rc===0?'Lauf beendet: erfolgreich':j.rc===130?'Lauf abgebrochen':'Lauf beendet: Fehler',j.rc!==0);if(location.hash==='#snaps')loadSnaps()}}
+$$('#s-run button[data-a]').forEach(b=>b.onclick=async()=>{const a=b.dataset.a,check=$('#chk').checked;
+ const body={action:a,check,week:$('#wk').value,server:$('#srv').value};
+ const txt={auto:'die aktuelle Update-Welle',week:(body.week.startsWith('web')?'Webserver Abschnitt '+body.week.slice(-1):'Welle '+body.week),manual:body.server||'alle „nur manuell“-Server',report:'den Report',discover:'die Server-Erkennung',cleanup:'das Aufräumen der Snapshots'}[a];
+ if(!check&&['auto','week','manual'].includes(a)&&!await ask('Update wirklich starten?',`${txt} wird JETZT aktualisiert. Server können dabei neu starten.`,'Jetzt patchen',true))return;
+ try{await api('api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});toast('Lauf gestartet'+(check?' (Testlauf)':''));lastLen=-1;setTimeout(poll,400)}catch(e){toast(e.message,1)}});
+/* ---------- Verlauf ---------- */
+async function hist(){let rs;try{rs=await api('api/runs')}catch(e){$('#hb').innerHTML=`<tr><td colspan="4" style="color:var(--err)">${esc(e.message)}</td></tr>`;return}
+ $('#hb').innerHTML=rs.length?rs.map(x=>`<tr data-i="${x.id}" style="cursor:pointer"><td><div class="name">${esc(x.run)}</div>${x.check?'<span class="badge">Testlauf</span>':''}</td><td>${fdt(x.start)}<div class="sub">${rel(x.start)}</div></td><td>${dur(x.start,x.end)}</td><td>${resPill(x.result)}</td></tr>`).join(''):'<tr><td colspan="4" class="empty">Noch keine Läufe</td></tr>';
+ $$('#hb tr[data-i]').forEach(tr=>tr.onclick=async()=>{$$('#hb tr').forEach(x=>x.classList.remove('changed'));tr.classList.add('changed');
+  const p=$('#hlog');$('#hlTitle').textContent=tr.querySelector('.name').textContent+' · Log';p.innerHTML='<span class="spin"></span>';
+  const r=await fetch('api/runlog/'+tr.dataset.i);p.innerHTML=r.ok?colorLog(await r.text()):'<span class="er">Log nicht gefunden (evtl. älter als 180 Tage)</span>';p.scrollTop=p.scrollHeight})}
+
+/* ---------- Zeitplan / Kalender ---------- */
+let calMonth=new Date();calMonth.setDate(1);let SCH=null,ruleDirty=false;
+const ym=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+const DOW=['Mo','Di','Mi','Do','Fr','Sa','So'],WDN=['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'],NTH={1:'1.',2:'2.',3:'3.',4:'4.',5:'letzter'};
+const WN={'1':'Pilot / Test','2':'Unkritisch','3':'Kritisch','4':'Proxmox-Hosts','web1':'Webserver','web2':'Webserver','web3':'Webserver'};
+const isWeb=w=>String(w).startsWith('web'),wTitle=w=>isWeb(w)?`Webserver ${w.slice(-1)}`:`Welle ${w}`,wCls=w=>isWeb(w)?'ws':'w'+w;
+async function loadCal(){const prev=new Date(calMonth);prev.setMonth(prev.getMonth()-1);
+ try{SCH=await api(`api/schedule?from=${ym(prev)}&n=3`)}catch(e){$('#cal').innerHTML=`<div class="empty" style="grid-column:1/-1;color:var(--err)">${esc(e.message)}</div>`;return}
+ renderCal();if(!ruleDirty)renderRules()}
+function webParts(e){const web=SCH.web||{},c=SCH.counts||{};if(!e.dt||isWeb(e.wave)||(web.WEB_SCHEDULE||'own')==='own')return[];
+ const parts=(web.WEB_SCHEDULE||'weekly')==='weekly'?(e.wave!=='4'?[e.wave]:[]):(e.wave===String(web.WEB_WEEK)?['1','2','3']:[]);return parts.filter(p=>c['web'+p])}
+function webHtml(e){const past=new Date(e.dt)<new Date();return webParts(e).map(p=>{const nm=(SCH.names||{})['web'+p]||[];
+ return `<div class="ev ws web ${past?'done':''}" draggable="${!past}" data-m="${e.month}" data-w="${e.wave}" title="Webserver-Abschnitt ${p}: ${esc(nm.join(', '))}\nLäuft direkt nach Welle ${e.wave} und verschiebt sich mit ihr.">
+  <b>Webserver ${p} · danach</b><small>${esc(nm.map(x=>x.replace(/^webserver-/,'')).join(', '))}</small></div>`}).join('')}
+function evHtml(e){const c=SCH.counts||{};const n=c[e.wave]||0;
+ const past=e.dt&&new Date(e.dt)<new Date();const nm=isWeb(e.wave)?((SCH.names||{})[e.wave]||[]).map(x=>x.replace(/^webserver-/,'')).join(', '):'';
+ return `<div class="ev ${wCls(e.wave)} ${e.override?'ovr':''} ${e.dt?'':'skip'} ${past?'done':''}" draggable="${!past&&!!e.dt}" data-m="${e.month}" data-w="${e.wave}" title="${e.override?'verschoben – gilt nur diesen Monat':'laut Regel'}">
+  <b>${wTitle(e.wave)} · ${e.dt?e.dt.slice(11):'ausgesetzt'}</b><small>${isWeb(e.wave)?esc(nm||'keine Server'):WN[e.wave]+' · '+n+' Server'}</small></div>`}
+function renderCal(){const m=ym(calMonth);$('#calTitle').textContent=calMonth.toLocaleDateString('de-AT',{month:'long',year:'numeric'});
+ const first=new Date(calMonth.getFullYear(),calMonth.getMonth(),1),start=new Date(first);start.setDate(1-((first.getDay()+6)%7));
+ const today=new Date();today.setHours(0,0,0,0);let html=DOW.map(d=>`<div class="dow">${d}</div>`).join('');
+ const evs=(SCH.events||[]).filter(e=>!isWeb(e.wave)||(SCH.counts||{})[e.wave]||e.override);
+ for(let i=0;i<42;i++){const d=new Date(start);d.setDate(start.getDate()+i);if(i>=35&&d.getMonth()!==calMonth.getMonth())break;
+  const ds=`${ym(d)}-${String(d.getDate()).padStart(2,'0')}`,inM=d.getMonth()===calMonth.getMonth();
+  const here=evs.filter(e=>e.dt&&e.dt.slice(0,10)===ds).sort((a,b)=>a.dt.localeCompare(b.dt));
+  const skipped=inM&&d.getDate()===1?evs.filter(e=>e.month===m&&!e.dt):[];
+  html+=`<div class="day ${inM?'':'out'} ${+d===+today?'today':''} ${d<today?'past':''}" data-d="${ds}" data-m="${ym(d)}"><span class="dn">${d.getDate()}</span>${here.map(e=>evHtml(e)+webHtml(e)).join('')}${skipped.map(evHtml).join('')}</div>`}
+ $('#cal').innerHTML=html;
+ const ov=evs.filter(e=>e.month===m&&e.override).length;$('#calInfo').textContent=ov?`${ov} Termin(e) in diesem Monat verschoben`:'alle Termine laut Regel';
+ $$('#cal .ev[draggable=true]').forEach(el=>{el.ondragstart=ev=>{ev.dataTransfer.setData('text/plain',el.dataset.m+'|'+el.dataset.w);ev.dataTransfer.effectAllowed='move'}});
+ $$('#cal .ev').forEach(el=>el.onclick=ev=>{ev.stopPropagation();editEvent(el)});
+ $$('#cal .day').forEach(day=>{day.ondragover=ev=>{ev.preventDefault();day.classList.add('drop')};day.ondragleave=()=>day.classList.remove('drop');
+  day.ondrop=async ev=>{ev.preventDefault();day.classList.remove('drop');const [mo,w]=ev.dataTransfer.getData('text/plain').split('|');
+   const e=SCH.events.find(x=>x.month===mo&&x.wave===w);if(!e)return;
+   if(day.dataset.m!==mo){toast('Eine Welle kann nur innerhalb ihres Monats verschoben werden.',1);return}
+   if(new Date(day.dataset.d+'T23:59')<new Date()){toast('Dieser Tag liegt in der Vergangenheit.',1);return}
+   await setOverride(mo,w,`${day.dataset.d}T${(e.dt||e.rule).slice(11)}`)}})}
+async function setOverride(month,wave,value){const e=SCH.events.find(x=>x.month===month&&x.wave===wave);
+ if(value&&value===e.rule)value=null;   // zurück auf Regel
+ try{await api('api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({overrides:[{month,wave,value}]})});
+  toast(value==='skip'?`${wTitle(wave)} im ${month} ausgesetzt`:value?`${wTitle(wave)} verschoben auf ${fdt(value)}`:`${wTitle(wave)} wieder laut Regel`);await loadCal();loadOverview()}
+ catch(x){toast(x.message,1)}}
+function editEvent(el){document.querySelector('.pop')?.remove();const e=SCH.events.find(x=>x.month===el.dataset.m&&x.wave===el.dataset.w);
+ const p=document.createElement('div');p.className='card pop';const r=el.getBoundingClientRect();
+ p.style.left=Math.min(r.left,innerWidth-320)+'px';p.style.top=Math.min(r.bottom+6,innerHeight-230)+'px';
+ const [y,m]=e.month.split('-').map(Number),last=new Date(y,m,0).getDate();
+ p.innerHTML=`<h3>${wTitle(e.wave)} · ${WN[e.wave]}</h3><div class="mut" style="font-size:12px">Regel: ${fdt(e.rule)}${e.override?' · <b style="color:var(--warn)">verschoben</b>':''}</div>
+  <div style="margin-top:12px"><input type="datetime-local" id="popDt" min="${e.month}-01T00:00" max="${e.month}-${last}T23:59" value="${e.dt||e.rule}"></div>
+  <div class="ctl"><button id="popSave">Übernehmen</button>${e.dt?'<button class="ghost" id="popSkip">Diesen Monat aussetzen</button>':''}${e.override?'<button class="ghost" id="popReset">Auf Regel zurück</button>':''}</div>`;
+ document.body.appendChild(p);const close=()=>{p.remove();document.removeEventListener('click',out)};const out=ev=>{if(!p.contains(ev.target))close()};setTimeout(()=>document.addEventListener('click',out));
+ p.querySelector('#popSave').onclick=()=>{const v=p.querySelector('#popDt').value;if(!v)return;if(new Date(v)<new Date()){toast('Termin liegt in der Vergangenheit.',1);return}close();setOverride(e.month,e.wave,v)};
+ p.querySelector('#popSkip')?.addEventListener('click',async()=>{close();if(await ask(`${wTitle(e.wave)} aussetzen?`,'In diesem Monat werden diese Server dann nicht automatisch aktualisiert.','Aussetzen',true))setOverride(e.month,e.wave,'skip')});
+ p.querySelector('#popReset')?.addEventListener('click',()=>{close();setOverride(e.month,e.wave,null)})}
+function renderRules(){const W=SCH.plan.waves;
+ const own=((SCH.web||{}).WEB_SCHEDULE||'own')==='own';
+ $('#rules').innerHTML=['1','2','3','4'].concat(own?['web1','web2','web3']:[]).map(w=>`<div class="card rule ${wCls(w)}"><h3>${wTitle(w)} · ${isWeb(w)?esc(((SCH.names||{})[w]||[]).map(x=>x.replace(/^webserver-/,'')).join(', ')||'keine Server'):WN[w]}</h3><div class="ctl">
+  <select data-w="${w}" data-k="nth">${[1,2,3,4,5].map(n=>`<option value="${n}" ${W[w].nth==n?'selected':''}>${NTH[n]}</option>`).join('')}</select>
+  <select data-w="${w}" data-k="weekday">${WDN.map((d,i)=>`<option value="${i}" ${W[w].weekday==i?'selected':''}>${d}</option>`).join('')}</select>
+  <input type="time" data-w="${w}" data-k="time" value="${W[w].time}"></div><div class="sub" style="margin-top:8px">n-ter Wochentag im Monat · Uhrzeit</div></div>`).join('');
+ $$('#rules [data-k]').forEach(i=>i.onchange=()=>{const v=i.dataset.k==='time'?i.value:Number(i.value);SCH.plan.waves[i.dataset.w][i.dataset.k]=v;ruleDirty=true;$('#ruleSave').disabled=false;$('#ruleMsg').textContent='ungespeichert'})}
+$('#ruleSave').onclick=async()=>{try{await api('api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({waves:SCH.plan.waves})});
+ ruleDirty=false;$('#ruleSave').disabled=true;$('#ruleMsg').textContent='';toast('Regeln gespeichert');await loadCal();renderRules();loadOverview()}catch(e){toast(e.message,1)}};
+$('#calPrev').onclick=()=>{calMonth.setMonth(calMonth.getMonth()-1);loadCal()};$('#calNext').onclick=()=>{calMonth.setMonth(calMonth.getMonth()+1);loadCal()};
+$('#calToday').onclick=()=>{calMonth=new Date();calMonth.setDate(1);loadCal()};
+
+/* ---------- Aktionen pro Server ---------- */
+const resPill=r=>r==='ok'?'<span class="pill p-ok">OK</span>':r==='stopped'?'<span class="pill p-warn">abgebrochen</span>':'<span class="pill p-err">Fehler</span>';
+const post=(p,b)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+function srvInfo(n){const r=rows.find(x=>x.name===n);if(r)return{pve:r.kind==='pve',mode:r.mode};const o=((OV||{}).servers||[]).find(x=>x.name===n)||{};return{pve:!!o.vmid&&o.type!=='extern',mode:o.mode}}
+function bindMenus(root){$$(root+' [data-menu]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();srvMenu(b,b.dataset.menu)})}
+function srvMenu(el,name){document.querySelector('.menu')?.remove();const i=srvInfo(name);const m=document.createElement('div');m.className='card menu';
+ const r=el.getBoundingClientRect();m.style.left=Math.max(8,Math.min(r.right-230,innerWidth-240))+'px';m.style.top=Math.min(r.bottom+4,innerHeight-220)+'px';
+ m.innerHTML=`<div class="mh">${esc(name)}</div>${i.mode==='never'?'':'<button data-x="server">Jetzt updaten</button><button data-x="test">Testlauf (nur anzeigen)</button>'}<button data-x="live">Live ansehen</button><button data-x="reboot">Neu starten</button>${i.pve?'<button data-x="snaps">Snapshots / Rollback …</button>':''}<button data-x="opts">Optionen (Paket-Sperren, Ausnahme-Tage) …</button>`;
+ document.body.appendChild(m);const close=()=>{m.remove();document.removeEventListener('click',close)};setTimeout(()=>document.addEventListener('click',close));
+ m.querySelectorAll('button').forEach(b=>b.onclick=()=>{close();const x=b.dataset.x;if(x==='snaps'){location.hash='#snaps';snFilter=name;return}if(x==='opts'){optDialog(name);return}if(x==='live'){$('#lvFollow').checked=false;location.hash='#live';lvFill().then(()=>{$('#lvHost').value=name;lvPoll()});return}srvAction(x==='test'?'server':x,name,x==='test')})}
+async function srvAction(a,name,check){
+ if(!check){const t={server:['Server jetzt updaten?',`${name} wird JETZT aktualisiert (mit Snapshot, falls Proxmox-Gast). Der Server kann dabei neu starten.`,'Jetzt updaten'],
+  reboot:['Server neu starten?',`${name} wird sofort neu gestartet. Laufende Dienste sind kurz nicht erreichbar.`,'Neu starten']}[a];
+  if(!await ask(t[0],t[1],t[2],true))return}
+ try{await post('api/run',{action:a,server:name,check:!!check});toast((a==='reboot'?'Neustart':'Update')+` von ${name} gestartet`+(check?' (Testlauf)':''));lastLen=-1;$('#lvFollow').checked=true;location.hash=check?'#run':'#live';if(!check)setTimeout(()=>lvFill().then(()=>{$('#lvHost').value=name;lvPoll()}),300);setTimeout(poll,400)}catch(e){toast(e.message,1)}}
+function stopDialog(){return new Promise(res=>{const m=document.createElement('div');m.className='modal';
+ m.innerHTML=`<div class="card" style="width:min(520px,94vw)"><h3>Lauf abbrechen</h3>
+  <p><b>Sanft (empfohlen):</b> Der Server, der gerade aktualisiert wird, wird noch fertig gemacht. Danach endet der Lauf.</p>
+  <p><b style="color:var(--err)">Sofort:</b> Ansible wird hart beendet, auch mitten im Update oder beim Warten auf einen Neustart. Lief gerade apt, danach auf dem Server <code>dpkg --configure -a</code> ausführen.</p>
+  <div class="ctl"><button class="ghost" data-r="">Zurück</button><button class="danger" data-r="kill">Sofort abbrechen</button><button data-r="stop">Sanft abbrechen</button></div></div>`;
+ m.querySelectorAll('button').forEach(b=>b.onclick=()=>{m.remove();res(b.dataset.r)});m.onclick=e=>{if(e.target===m){m.remove();res('')}};document.body.appendChild(m)})}
+$('#rbStop').onclick=async()=>{const stopping=$('#rbStop').dataset.stopping==='1';
+ const r=stopping?(await ask('Sofort abbrechen?','Der sanfte Abbruch wartet noch auf den aktuellen Server. Ansible jetzt hart beenden? Lief gerade apt, danach auf dem Server dpkg --configure -a ausführen.','Sofort abbrechen',true)?'kill':''):await stopDialog();
+ if(!r)return;const b=$('#rbStop');b.disabled=true;b.innerHTML='<span class="spin"></span> Breche ab …';
+ try{await post('api/'+r);toast(r==='kill'?'Lauf sofort abgebrochen':'Abbruch angefordert – endet nach dem aktuellen Server')}catch(e){toast(e.message,1)}finally{b.disabled=false;poll()}};
+
+/* ---------- Snapshots ---------- */
+let snFilter='';
+const age=ts=>{const h=(Date.now()/1000-ts)/3600;return h<48?Math.round(h)+' Std.':Math.round(h/24)+' Tagen'};
+async function loadSnaps(){let d;try{d=await api('api/snapshots')}catch(e){$('#snb').innerHTML=`<tr><td colspan="5" style="color:var(--err)">${esc(e.message)}</td></tr>`;return}
+ $('#snInfo').textContent=d.generated?'eingelesen '+rel(d.generated):'noch nicht eingelesen';const ret=d.retention_days||7;let html='';
+ const gs=(d.guests||[]).slice().sort((a,b)=>(b.host===snFilter)-(a.host===snFilter)||a.host.localeCompare(b.host));
+ for(const g of gs){const sn=(g.snapshots||[]).slice().reverse();const hl=g.host===snFilter?' class="changed"':'';
+  const head=`<div class="name">${esc(g.host)}</div><div class="sub"><span class="badge">${esc(g.type)}</span> VMID ${esc(g.vmid)} · ${esc(g.node)}</div>`;
+  if(!g.ok){html+=`<tr${hl}><td>${head}</td><td colspan="4" style="color:var(--err)">Konnte nicht gelesen werden: ${esc(g.error)}</td></tr>`;continue}
+  if(!sn.length){html+=`<tr${hl}><td>${head}</td><td colspan="4" class="dim">kein Pre-Update-Snapshot</td></tr>`;continue}
+  sn.forEach((x,i)=>{const del=new Date((x.snaptime+ret*86400)*1000);
+   html+=`<tr${hl}><td>${i?'':head}</td><td><code>${esc(x.name)}</code>${i?'':' <span class="pill p-acc nodot">neuester</span>'}</td><td>${fdt(new Date(x.snaptime*1000))}<div class="sub">vor ${age(x.snaptime)}</div></td><td>${del<new Date()?'<span class="dim">beim nächsten Aufräumen</span>':fdt(del)}</td><td class="r"><button class="ghost sm" data-rb="${esc(g.host)}|${esc(x.name)}|${x.snaptime}">Rollback …</button></td></tr>`})}
+ $('#snb').innerHTML=html||'<tr><td colspan="5" class="empty">Noch keine Daten. „Neu einlesen“ klicken.</td></tr>';
+ $$('#snb [data-rb]').forEach(b=>b.onclick=()=>{const [h,n,t]=b.dataset.rb.split('|');rollback(h,n,+t)})}
+function rollback(host,snap,ts){const m=document.createElement('div');m.className='modal';
+ m.innerHTML=`<div class="card"><h3 style="color:var(--err)">Rollback von ${esc(host)}</h3><p>Der Gast wird auf <code>${esc(snap)}</code> (${fdt(new Date(ts*1000))}) zurückgesetzt und neu gestartet. <b>Alles, was seitdem geändert wurde, geht verloren</b>, auch Daten und Uploads.</p>
+  <p style="margin-top:-8px">Zur Bestätigung den Servernamen eintippen:</p><input type="text" id="rbName" placeholder="${esc(host)}" style="width:100%;margin-bottom:16px" autocomplete="off">
+  <div class="ctl"><button class="ghost">Abbrechen</button><button class="danger" disabled>Rollback ausführen</button></div></div>`;
+ document.body.appendChild(m);const [c,o]=m.querySelectorAll('button'),inp=m.querySelector('#rbName');inp.focus();
+ inp.oninput=()=>o.disabled=inp.value!==host;c.onclick=()=>m.remove();
+ o.onclick=async()=>{m.remove();try{await post('api/run',{action:'rollback',server:host,snapshot:snap,confirm:inp.value});toast(`Rollback von ${host} gestartet`);lastLen=-1;location.hash='#run';setTimeout(poll,400)}catch(e){toast(e.message,1)}}}
+$('#snRead').onclick=async()=>{try{await post('api/run',{action:'snapshots'});toast('Snapshots werden eingelesen …');lastLen=-1;setTimeout(poll,400);
+ const iv=setInterval(async()=>{const j=await api('api/job').catch(()=>({}));if(!j.running){clearInterval(iv);loadSnaps()}},3000)}catch(e){toast(e.message,1)}};
+$('#snClean').onclick=async()=>{if(!await ask('Alte Snapshots löschen?','Alle Pre-Update-Snapshots, die älter als die eingestellte Aufbewahrung sind, werden gelöscht.','Aufräumen',true))return;
+ try{await post('api/run',{action:'cleanup'});toast('Aufräumen gestartet');location.hash='#run';setTimeout(poll,400)}catch(e){toast(e.message,1)}};
+
+/* ---------- Einstellungen ---------- */
+async function loadSettings(){let d;try{d=await api('api/settings')}catch(e){toast(e.message,1);return}
+ $('#nUrl').value='';$('#nUrl').placeholder=d.notify_url_set?d.notify_url_masked+'  (gespeichert – nur zum Ändern neu eintragen)':'https://discord.com/api/webhooks/…';
+ $('#nFmt').value=d.notify_format||'discord';APPURL=d.apprise_url;fmtHint();$('#nOn').value=d.notify_on||'error';$('#sRet').value=d.snapshot_retention_days||7;
+ $('#nState').innerHTML=d.notify_url_set&&d.notify_on!=='never'?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#nState').dataset.set=d.notify_url_set?'1':''}
+let APPURL='';$('#nAppLink').href=`http://${location.hostname}:8000/cfg/patch`;
+function fmtHint(){const a=$('#nFmt').value==='apprise';$('#nApp').hidden=!a;if(a&&!$('#nUrl').value&&!$('#nState').dataset.set)$('#nUrl').value=APPURL;
+ $('#nUrlHint').textContent=a?'Für Apprise bleibt die Adresse normalerweise so: '+APPURL:'Discord: Servereinstellungen → Integrationen → Webhooks → URL kopieren. Leer lassen und speichern = aus.'}
+$('#nFmt').onchange=()=>{if($('#nFmt').value==='apprise'&&!$('#nUrl').value)$('#nUrl').value=APPURL;fmtHint()};
+async function loadApprise(){let d;try{d=await api('api/apprise')}catch(e){d={ok:false,error:e.message,targets:[]}}
+ $('#apState').innerHTML=!d.ok?'<span class="pill p-err">nicht erreichbar</span>':d.targets.length?`<span class="pill p-ok">${d.targets.length} Ziel(e)</span>`:'<span class="pill p-warn">kein Ziel</span>';
+ const em=d.email;$('#emState').innerHTML=em?`<span class="pill p-ok">aktiv · an ${esc(em.to)}</span>`:'<span class="pill p-mut">aus</span>';$('#emDel').hidden=!em;
+if(em&&!$('#emAcc').value){$('#emAcc').value=em.account;$('#emUser').value=em.user===em.account?'':em.user;$('#emTo').value=em.to;$('#emSmtp').value=em.smtp||'';$('#emPort').value=em.port||'';$('#emPw').placeholder='gespeichert – nur zum Ändern neu eingeben'}
+ $('#apList').innerHTML=!d.ok?`<span style="color:var(--err)">${esc(d.error)}</span>`:d.targets.length?d.targets.map(t=>`<code>${esc(t)}</code>`).join(' '):'Noch kein Ziel – es kommen noch keine Meldungen an.'}
+$('#apUrls').oninput=()=>{$('#apUrls').value=$('#apUrls').value.replace(/https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/(\d+)\/([\w-]+)/g,'discord://$1/$2')};
+$('#apSave').onclick=async()=>{const v=$('#apUrls').value.trim();
+ if(!v&&!await ask('Alle Ziele löschen?','Das Feld ist leer. Dann werden keine Meldungen mehr verschickt.','Löschen',true))return;
+ try{await post('api/apprise',{urls:v});$('#apUrls').value='';toast('Apprise-Ziele gespeichert');loadApprise()}catch(e){toast(e.message,1)}};
+$('#apTest').onclick=()=>$('#nTest').click();$('#emTest').onclick=()=>$('#nTest').click();
+$('#emSave').onclick=async()=>{const b={account:$('#emAcc').value.trim(),user:$('#emUser').value.trim(),password:$('#emPw').value,keep_password:!$('#emPw').value,to:$('#emTo').value.trim(),smtp:$('#emSmtp').value.trim(),port:$('#emPort').value.trim()};
+ if(!b.smtp||!b.account){toast('SMTP-Server und Absender ausfüllen',1);return}
+ try{await post('api/email',b);$('#emPw').value='';toast('E-Mail gespeichert – jetzt „Test-Mail senden“');
+  const s=await api('api/settings');if(s.notify_format!=='apprise'||!s.notify_url_set){await post('api/settings',{notify_format:'apprise',notify_webhook_url:s.apprise_url});loadSettings()}
+  loadApprise()}catch(e){toast(e.message,1)}};
+$('#emDel').onclick=async()=>{if(!await ask('E-Mail-Benachrichtigung entfernen?','Es werden keine Mails mehr verschickt. Andere Apprise-Ziele bleiben.','Entfernen',true))return;
+ try{await post('api/email',{account:''});['#emAcc','#emUser','#emTo','#emSmtp','#emPort'].forEach(x=>$(x).value='');toast('E-Mail entfernt');loadApprise()}catch(e){toast(e.message,1)}};
+$('#nSave').onclick=async()=>{const b={notify_format:$('#nFmt').value,notify_on:$('#nOn').value};const u=$('#nUrl').value.trim();
+ if(u)b.notify_webhook_url=u;else if($('#nState').dataset.set&&await ask('Benachrichtigung ausschalten?','Das Feld ist leer. Soll die gespeicherte Webhook-URL entfernt werden? (Abbrechen = URL behalten)','URL entfernen',true))b.notify_webhook_url='';
+ try{await post('api/settings',b);toast('Gespeichert');loadSettings()}catch(e){toast(e.message,1)}};
+$('#nTest').onclick=async()=>{const b=$('#nTest');b.disabled=true;b.innerHTML='<span class="spin"></span> Sende …';
+ try{await post('api/notify-test',{notify_webhook_url:$('#nUrl').value.trim(),notify_format:$('#nFmt').value});toast('Testnachricht gesendet – bitte im Kanal prüfen')}catch(e){toast('Fehlgeschlagen: '+e.message,1)}
+ finally{b.disabled=false;b.textContent='Testnachricht senden'}};
+$('#sSave').onclick=async()=>{try{await post('api/settings',{snapshot_retention_days:+$('#sRet').value});toast('Gespeichert')}catch(e){toast(e.message,1)}};
+$('#pwSave').onclick=async()=>{try{await post('api/password',{new:$('#pw1').value,repeat:$('#pw2').value});$('#pw1').value=$('#pw2').value='';toast('Passwort geändert – beim nächsten Aufruf neu anmelden')}catch(e){toast(e.message,1)}};
+
+/* ---------- Live vom Server ---------- */
+let lvTimer=null,lvPrev={},lvBusyReq=false,lvLastHost='';
+const hhmmss=t=>new Date(t).toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const updur=s=>s<120?s+' Sek.':s<7200?Math.round(s/60)+' Min.':Math.round(s/3600)+' Std.';
+function lvEvent(txt,cls){const e=$('#lvEv');if(e.querySelector('.empty'))e.innerHTML='';
+ e.insertAdjacentHTML('afterbegin',`<div class="li"><span class="pill ${cls} nodot" style="min-width:70px;justify-content:center">${hhmmss(Date.now())}</span><div>${txt}</div></div>`)}
+async function lvFill(){if(!rows.length)await loadServers();const cur=$('#lvHost').value;
+ $('#lvHost').innerHTML='<option value="">– Server wählen –</option>'+rows.filter(r=>r.mode!=='never'&&r.key_ok!==false).sort((a,b)=>a.name.localeCompare(b.name)).map(r=>`<option>${esc(r.name)}</option>`).join('');
+ if(cur)$('#lvHost').value=cur}
+async function lvPoll(){clearTimeout(lvTimer);if(location.hash!=='#live')return;
+ if(lvBusyReq){lvTimer=setTimeout(lvPoll,1000);return}lvBusyReq=true;
+ try{let h=$('#lvHost').value;
+  if($('#lvFollow').checked){const j=await api('api/job').catch(()=>({}));if(j.running&&j.host&&j.host!==h&&[...$('#lvHost').options].some(o=>o.value===j.host)){$('#lvHost').value=j.host;h=j.host}}
+  if(h!==lvLastHost){lvLastHost=h;lvPrev={};$('#lvLog').innerHTML='<span class="spin"></span> verbinde …';if(h)lvEvent(`Beobachte <b>${esc(h)}</b>`,'p-mut')}
+  if(!h){$('#lvLog').innerHTML='<span class="dim">Server auswählen oder einen Patch starten.</span>';return}
+  const d=await api('api/live?host='+encodeURIComponent(h));if($('#lvHost').value!==h)return;
+  const u=(d.urls||{})[h]||'';if(document.activeElement!==$('#lvUrl'))$('#lvUrl').value=u;
+  const sv=d.server||{};$('#lvAt').textContent='Stand '+hhmmss(d.time);
+  if(sv.reachable){$('#lvSrv').style.setProperty('--c',sv.busy?'var(--info)':'var(--ok)');$('#lvSrvV').innerHTML=sv.busy?'<span style="color:var(--info)">installiert Updates</span>':'<span style="color:var(--ok)">erreichbar</span>';
+   $('#lvSrvS').textContent=`läuft seit ${updur(sv.uptime_s||0)} · Antwort ${sv.ms} ms`+(sv.reboot_required?' · Neustart nötig':'')}
+  else{$('#lvSrv').style.setProperty('--c','var(--err)');$('#lvSrvV').innerHTML='<span style="color:var(--err)">nicht erreichbar</span>';$('#lvSrvS').textContent=(sv.error||'')+(lvPrev.downSince?` · seit ${hhmmss(lvPrev.downSince)}`:'')}
+  if(lvPrev.reach!==undefined&&lvPrev.reach!==sv.reachable){if(!sv.reachable){lvPrev.downSince=Date.now();lvEvent('Server <b>nicht erreichbar</b> (Neustart?)','p-err')}else{lvEvent(`Server <b>wieder erreichbar</b>`+(lvPrev.downSince?` nach ${updur(Math.round((Date.now()-lvPrev.downSince)/1000))}`:''),'p-ok');lvPrev.downSince=null}}
+  if(sv.reachable&&lvPrev.uptime!=null&&sv.uptime_s<lvPrev.uptime)lvEvent('Server wurde <b>neu gestartet</b>','p-warn');
+  if(lvPrev.busy!==undefined&&sv.reachable&&lvPrev.busy!==sv.busy)lvEvent(sv.busy?'apt/dpkg <b>gestartet</b>':'apt/dpkg <b>fertig</b>',sv.busy?'p-info':'p-ok');
+  lvPrev.reach=sv.reachable;if(sv.reachable){lvPrev.uptime=sv.uptime_s;lvPrev.busy=sv.busy}
+  $('#lvBusy').innerHTML=sv.busy?'<span class="pill p-info"><span class="spin" style="width:10px;height:10px"></span> läuft</span>':'';
+  if(sv.reachable){const L=$('#lvLog');const t=(sv.procs.length?'=== laufende Prozesse ===\n'+sv.procs.join('\n')+'\n\n':'')+'=== /var/log/apt/term.log ===\n'+(sv.log.join('\n')||'(leer oder keine Rechte)')+(sv.hist.length?'\n\n=== letzter apt-Lauf ===\n'+sv.hist.join('\n'):'');
+   const atEnd=L.scrollHeight-L.scrollTop-L.clientHeight<40;L.innerHTML=colorLog(t.replace(/^(Setting up|Unpacking|Preparing to unpack)/gm,'changed: $1'));if(atEnd)L.scrollTop=L.scrollHeight}
+  const w=d.web;
+  if(!w){$('#lvWeb').style.setProperty('--c','var(--line2)');$('#lvWebV').textContent='–';$('#lvWebS').textContent='Keine URL hinterlegt – oben eintragen und „URL merken“'}
+  else{$('#lvWeb').style.setProperty('--c',w.ok?'var(--ok)':'var(--err)');$('#lvWebV').innerHTML=w.ok?'<span style="color:var(--ok)">online</span>':'<span style="color:var(--err)">offline</span>';
+   $('#lvWebS').textContent=(w.code?`HTTP ${w.code} · ${w.ms} ms`:w.error)+` · ${w.ok?'online':'offline'} seit ${hhmmss(w.since)}`;
+   if(lvPrev.web!==undefined&&lvPrev.web!==w.ok)lvEvent(w.ok?`Website <b>wieder online</b> (HTTP ${w.code})`:`Website <b>offline</b> (${esc(w.code?'HTTP '+w.code:w.error)})`,w.ok?'p-ok':'p-err');lvPrev.web=w.ok}}
+ catch(e){$('#lvLog').innerHTML=`<span class="er">${esc(e.message)}</span>`}
+ finally{lvBusyReq=false;if(location.hash==='#live'&&!document.hidden)lvTimer=setTimeout(lvPoll,3000)}}
+$('#lvHost').onchange=()=>{$('#lvFollow').checked=false;lvPoll()};
+$('#lvUrlSave').onclick=async()=>{const h=$('#lvHost').value;if(!h){toast('Erst einen Server wählen',1);return}
+ try{await post('api/weburl',{host:h,url:$('#lvUrl').value});toast($('#lvUrl').value?'URL gespeichert':'URL entfernt');lvPrev.web=undefined;lvPoll()}catch(e){toast(e.message,1)}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&location.hash==='#live')lvPoll()});
+
+/* ---------- Optionen je Server ---------- */
+const isoToday=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+function nextSkip(r){const t=isoToday();return (r.skip||[]).map(x=>x.split('..')).filter(p=>(p[1]||p[0])>=t).sort((a,b)=>a[0].localeCompare(b[0]))[0]}
+const dmy=d=>{const [y,m,t]=d.split('-');return `${t}.${m}.${y}`};
+function optTags(r){const h=r.hold||[],n=nextSkip(r);let t='';
+ if(h.length)t+=`<span class="pill p-info nodot" title="Gesperrte Pakete (werden nicht aktualisiert): ${esc(h.join(', '))}">${h.length} Paket${h.length>1?'e':''} gesperrt</span>`;
+ if(n){const on=n[0]<=isoToday();t+=`<span class="pill ${on?'p-warn':'p-mut'} nodot" title="Ausnahme-Tage: an diesen Tagen wird der Server bei automatischen Läufen ausgelassen">${on?'heute ausgelassen':'Pause '+dmy(n[0])}${n[1]?' – '+dmy(n[1]):''}</span>`}
+ return t?`<div class="tags">${t}</div>`:''}
+function optDialog(name){const r=rows.find(x=>x.name===name)||{hold:[],skip:[]};const m=document.createElement('div');m.className='modal';
+ m.innerHTML=`<div class="card" style="width:min(560px,94vw)"><h3>Optionen für ${esc(name)}</h3>
+  <p style="margin-bottom:6px"><b>Paket-Sperren</b> – diese Pakete werden nie automatisch aktualisiert (<code>apt-mark hold</code>). Ein Paket pro Zeile, z. B. <code>mariadb-server</code>, <code>docker-ce</code>, <code>linux-image-amd64</code>.</p>
+  <textarea id="oHold" style="max-width:none;min-height:70px">${esc((r.hold||[]).join('\n'))}</textarea>
+  <p style="margin:14px 0 6px"><b>Ausnahme-Tage</b> – an diesen Tagen wird der Server bei automatischen Läufen ausgelassen (z. B. Event, Urlaub). „Jetzt updaten“ geht trotzdem.</p>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><input type="date" id="oFrom"><span class="dim">bis</span><input type="date" id="oTo"><button class="ghost sm" id="oAdd">Hinzufügen</button></div>
+  <textarea id="oSkip" style="max-width:none;min-height:70px" placeholder="2026-12-24&#10;2026-12-27..2027-01-02">${esc((r.skip||[]).join('\n'))}</textarea>
+  <div class="ctl" style="margin-top:14px"><button class="ghost">Abbrechen</button><button>Speichern</button></div></div>`;
+ document.body.appendChild(m);const [c,o]=m.querySelectorAll('.ctl button');c.onclick=()=>m.remove();
+ m.querySelector('#oAdd').onclick=()=>{const f=m.querySelector('#oFrom').value,t=m.querySelector('#oTo').value;if(!f){toast('Datum wählen',1);return}
+  const ta=m.querySelector('#oSkip');ta.value=(ta.value.trim()?ta.value.trim()+'\n':'')+(t&&t!==f?f+'..'+t:f)};
+ o.onclick=async()=>{const sp=v=>v.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean);
+  try{await post('api/hostopts',{name,hold:sp(m.querySelector('#oHold').value),skip:sp(m.querySelector('#oSkip').value)});m.remove();toast('Optionen gespeichert – gelten ab dem nächsten Lauf');await loadServers()}catch(e){toast(e.message,1)}}}
+
+/* ---------- Statistik ---------- */
+const STEPC={apt_update:'#338ced',snapshot:'#e76624',install:'#00a888',docker:'#d28e05',reboot_check:'#e24d8b'};
+let stMonths=6;const tipEl=document.createElement('div');tipEl.className='tip';tipEl.hidden=true;document.body.appendChild(tipEl);
+function tip(el,html){el.onmousemove=e=>{tipEl.innerHTML=html;tipEl.hidden=false;tipEl.style.left=Math.min(e.clientX+14,innerWidth-tipEl.offsetWidth-8)+'px';tipEl.style.top=(e.clientY+14)+'px'};el.onmouseleave=()=>tipEl.hidden=true}
+const sec=s=>s==null?'–':s<60?Math.round(s)+' s':s<3600?Math.floor(s/60)+' Min. '+String(Math.round(s%60)).padStart(2,'0')+' s':Math.floor(s/3600)+' Std. '+Math.round(s%3600/60)+' Min.';
+const MON=['Jan','Feb','Mär','Apr','Mai','Jun','Jul','Aug','Sep','Okt','Nov','Dez'];
+async function loadStats(){let d;try{d=await api('api/stats?months='+stMonths)}catch(e){$('#stChart').innerHTML=`<div style="color:var(--err)">${esc(e.message)}</div>`;return}
+ const t=d.total;
+ const T=[['Server-Updates',t.updates,`in ${stMonths} Monaten`,'var(--acc)'],['Fehlerquote',t.error_rate+' %',`${t.errors} fehlgeschlagen`,t.errors?'var(--err)':'var(--ok)'],['Pakete installiert',t.packages.toLocaleString('de-AT'),'alle Server zusammen','var(--info)'],['Neustarts',t.reboots,'nach Kernel-/System-Updates','var(--line2)']];
+ $('#stTiles').innerHTML=T.map(([l,v,sub,c])=>`<div class="card tile" style="--c:${c}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join('');
+ const mx=Math.max(1,...d.months.map(m=>m.updates));
+ $('#stChart').innerHTML=!d.has_history?'<div class="empty">Noch keine Daten. Die Statistik füllt sich ab dem nächsten Patch-Lauf.</div>':
+  `<div class="chart">${d.months.map((m,i)=>`<div class="col" data-i="${i}"><div class="val">${m.updates||''}</div><div class="bar" style="height:${m.updates?Math.max(2,m.updates/mx*170):0}px"></div></div>`).join('')}</div>
+   <div class="xlab">${d.months.map(m=>{const [y,mm]=m.month.split('-');return `<div>${MON[+mm-1]} ${y.slice(2)}${m.errors?`<div class="er">⚠ ${m.errors} Fehler</div>`:''}</div>`}).join('')}</div>`;
+ $$('#stChart .col').forEach(c=>{const m=d.months[+c.dataset.i];const [y,mm]=m.month.split('-');
+  tip(c,`<b>${MON[+mm-1]} ${y}</b><br>${m.updates} Server-Updates · ${m.errors} Fehler<br>${m.packages} Pakete · ${m.reboots} Neustarts<br>${m.runs} Läufe (${m.runs_error} mit Fehler) · ${m.minutes} Min.`)});
+ $('#stLegend').innerHTML=Object.entries(d.step_names).map(([k,v])=>`<span><i style="background:${STEPC[k]}"></i>${esc(v)}</span>`).join('');
+ $('#stb').innerHTML=d.hosts.length?d.hosts.map((h,i)=>{const tot=Object.values(h.steps).reduce((a,b)=>a+b,0);
+  const bar=tot?`<div class="stack" data-h="${i}">${Object.keys(d.step_names).filter(k=>h.steps[k]>0).map(k=>`<i style="background:${STEPC[k]};flex:${h.steps[k]}" data-k="${k}"></i>`).join('')}</div>`:'<span class="dim">–</span>';
+  const er=h.error_rate?`<span class="pill ${h.error_rate>=25?'p-err':'p-warn'}">${h.error_rate} %</span>`:'<span class="pill p-ok">0 %</span>';
+  return `<tr><td><div class="name">${esc(h.host)}</div>${h.skipped?`<div class="sub">${h.skipped}× ausgelassen</div>`:''}</td><td>${h.updates}${h.errors?` <span class="dim">+ ${h.errors} Fehler</span>`:''}</td><td>${er}</td><td>${h.avg_min!=null?h.avg_min.toLocaleString('de-AT')+' Min.':'–'}</td><td>${h.max_min!=null?h.max_min.toLocaleString('de-AT')+' Min.':'–'}</td><td>${bar}</td><td>${h.slowest?esc(h.slowest)+` <span class="dim">(${sec(Math.max(...Object.values(h.steps)))})</span>`:'–'}</td></tr>`}).join(''):'<tr><td colspan="7" class="empty">Noch keine Daten</td></tr>';
+ $$('#stb .stack i').forEach(el=>{const h=d.hosts[+el.parentNode.dataset.h];const k=el.dataset.k;const tot=Object.values(h.steps).reduce((a,b)=>a+b,0);
+  tip(el,`<b>${esc(h.host)}</b> · ${esc(d.step_names[k])}<br>Ø ${sec(h.steps[k])} (${Math.round(100*h.steps[k]/tot)} %)`)})}
+$$('#stSeg button').forEach(b=>b.onclick=()=>{$$('#stSeg button').forEach(x=>x.classList.toggle('on',x===b));stMonths=+b.dataset.m;loadStats()});
+
+/* ---------- System aktualisieren / Nur-Lesen ---------- */
+async function loadSelfUpd(check){let d;try{d=await api('api/selfupdate'+(check?'?check=1':''))}catch(e){$('#suLatest').innerHTML=`<span style="color:var(--err)">${esc(e.message)}</span>`;return}
+ $('#suVer').textContent=d.version;if(!$('#suRepo').value)$('#suRepo').value=d.repo;if(!$('#suRef').value)$('#suRef').value=d.ref==='latest'?'':d.ref;
+ const l=d.last;$('#suLast').textContent=l?`· letzte Aktualisierung ${fdt(l.time)}: ${l.result==='ok'?'OK':l.result==='running'?'läuft':'Fehler – '+l.message}`:'';
+ const lt=d.latest;$('#suState').innerHTML=lt&&lt.ok&&lt.newer?'<span class="pill p-info">Update verfügbar</span>':lt&&lt.ok?'<span class="pill p-ok">aktuell</span>':'';
+ $('#suLatest').innerHTML=!d.repo?'Kein Repository eingetragen.':!lt?'–':!lt.ok?`<span style="color:var(--err)">${esc(lt.error)}</span>`:
+  `<b>${esc(lt.version||'?')}</b> <span class="dim">(${esc(lt.tag||'')})</span> ${lt.newer?'<span class="pill p-info nodot">neuer als installiert</span>':'<span class="dim">– du bist aktuell</span>'}${lt.url?` · <a href="${esc(lt.url)}" target="_blank">ansehen ↗</a>`:''}${lt.notes?`<pre class="term" style="height:auto;max-height:180px;margin-top:8px;white-space:pre-wrap">${esc(lt.notes)}</pre>`:''}`;
+ $('#suBackups').innerHTML=d.backups.length?d.backups.map(b=>`<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px"><code>${esc(b.file)}</code><span class="dim">${fdt(b.time)}</span><button class="ghost sm" data-restore="${esc(b.file)}">Wiederherstellen</button></div>`).join(''):'Noch keine – wird vor jeder Aktualisierung angelegt.';
+ $$('#suBackups [data-restore]').forEach(b=>b.onclick=async()=>{if(!await ask('Vorherige Version wiederherstellen?',`Der Code aus ${b.dataset.restore} wird wieder eingespielt. Einstellungen und Verlauf bleiben. Das Panel startet kurz neu.`,'Wiederherstellen',true))return;
+  startSelf({action:'restore',backup:b.dataset.restore})});
+ try{const w=await api('api/whoami');$('#voState').innerHTML=w.viewer_set?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#voDel').hidden=!w.viewer_set}catch{}}
+async function startSelf(b){try{await post('api/run',b);toast('Aktualisierung gestartet – das Panel startet gleich kurz neu');lastLen=-1;location.hash='#run';setTimeout(poll,400)}catch(e){toast(e.message,1)}}
+$('#suSave').onclick=async()=>{const b={update_repo:$('#suRepo').value.trim(),update_ref:$('#suRef').value.trim()||'latest'};if($('#suTok').value)b.update_token=$('#suTok').value.trim();
+ try{await post('api/settings',b);$('#suTok').value='';toast('Quelle gespeichert');loadSelfUpd(true)}catch(e){toast(e.message,1)}};
+$('#suCheck').onclick=()=>loadSelfUpd(true);
+$('#suRun').onclick=async()=>{if(!await ask('Patch-Management jetzt aktualisieren?','Die Version aus GitHub wird eingespielt (inkl. System-Updates der Ansible-VM). Vorher wird der Code gesichert. Das Panel startet dabei kurz neu.','Jetzt aktualisieren'))return;startSelf({action:'selfupdate'})};
+$('#suUp').onclick=async()=>{const f=$('#suFile').files[0];if(!f){toast('Erst eine Datei wählen',1);return}
+ if(!await ask('Datei einspielen?',`${f.name} (${Math.round(f.size/1024)} KB) wird hochgeladen und eingespielt. Vorher wird der Code gesichert. Das Panel startet dabei kurz neu.`,'Hochladen und einspielen'))return;
+ const b=$('#suUp');b.disabled=true;b.innerHTML='<span class="spin"></span> Lade hoch …';
+ try{const r=await api('api/upload?name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});await startSelf({action:'selfupdate',file:r.file})}catch(e){toast(e.message,1)}
+ finally{b.disabled=false;b.textContent='Hochladen und einspielen'}};
+$('#voSave').onclick=async()=>{try{await post('api/viewer',{password:$('#voPw').value});$('#voPw').value='';toast('Nur-Lesen-Zugang gesetzt (Benutzer „ansicht“)');loadSelfUpd()}catch(e){toast(e.message,1)}};
+$('#voDel').onclick=async()=>{if(!await ask('Nur-Lesen-Zugang entfernen?','Der Benutzer „ansicht“ kann sich danach nicht mehr anmelden.','Entfernen',true))return;try{await post('api/viewer',{remove:true});toast('Zugang entfernt');loadSelfUpd()}catch(e){toast(e.message,1)}};
+api('api/whoami').then(w=>{if(w.role==='viewer'){document.body.classList.add('ro');$('#roPill').hidden=false;$('#pause').disabled=true}}).catch(()=>{});
+
+/* ---------- Navigation ---------- */
+function tab(){const t=(location.hash||'#overview').slice(1);const T=['overview','servers','plan','run','live','hist','stats','snaps','settings'];const ok=T.includes(t)?t:'overview';
+ for(const x of T)$('#s-'+x).hidden=x!==ok;$$('nav a').forEach(a=>a.classList.toggle('on',a.dataset.t===ok));
+ if(ok==='overview')loadOverview();if(ok==='servers'&&!rows.length)loadServers();if(ok==='run'&&!rows.length)loadServers();poll();if(ok==='hist')hist();if(ok==='plan')loadCal();if(ok==='snaps')loadSnaps();if(ok==='settings'){loadSettings();loadApprise();loadSelfUpd()}if(ok==='stats')loadStats();if(ok==='live')lvFill().then(lvPoll)}
+window.onhashchange=tab;tab();poll();
+setInterval(()=>{if(!document.hidden)poll()},5000);
+setInterval(()=>{if(!document.hidden&&$('#s-overview').hidden===false)loadOverview()},60000);
+</script></body></html>

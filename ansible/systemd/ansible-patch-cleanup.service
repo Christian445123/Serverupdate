@@ -1,0 +1,7 @@
+[Unit]
+OnFailure=ansible-patch-failure@%n.service
+Description=Proxmox Patch-Management: alte Pre-Update-Snapshots entfernen
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ansible-patch/scripts/run-patchweek.sh --cleanup

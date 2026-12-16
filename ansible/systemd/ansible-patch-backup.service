@@ -1,0 +1,7 @@
+[Unit]
+OnFailure=ansible-patch-failure@%n.service
+Description=Proxmox Patch-Management: Einstellungen sichern
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ansible-patch/scripts/backup.sh

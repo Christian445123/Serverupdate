@@ -1,0 +1,38 @@
+---
+# Funktionsprüfung nach dem Update
+- name: Dienststatus einlesen
+  ansible.builtin.service_facts:
+  when: health_check_services | default([]) | length > 0
+
+- name: Kritische Dienste laufen
+  ansible.builtin.assert:
+    that:
+      - (item ~ '.service') in ansible_facts.services
+      - ansible_facts.services[item ~ '.service'].state == 'running'
+    fail_msg: "Dienst {{ item }} läuft nach dem Update NICHT auf {{ inventory_hostname }}"
+    quiet: true
+  loop: "{{ health_check_services | default([]) }}"
+
+- name: HTTP-Checks
+  ansible.builtin.uri:
+    url: "{{ item }}"
+    status_code: [200, 301, 302, 401]
+    validate_certs: false
+  register: _http
+  retries: 5
+  delay: 10
+  until: _http is succeeded
+  loop: "{{ health_check_urls | default([]) }}"
+  delegate_to: localhost
+  become: false
+
+- name: Keine fehlgeschlagenen systemd-Units
+  ansible.builtin.command: systemctl --failed --no-legend --plain
+  register: _failed_units
+  changed_when: false
+  failed_when: false
+
+- name: Warnung bei fehlgeschlagenen Units
+  ansible.builtin.debug:
+    msg: "WARNUNG – fehlgeschlagene Units: {{ _failed_units.stdout_lines }}"
+  when: _failed_units.stdout | length > 0

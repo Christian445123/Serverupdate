@@ -1,0 +1,10 @@
+[Unit]
+OnFailure=ansible-patch-failure@%n.service
+Description=Proxmox Patch-Management: fällige Update-Welle starten (schedule.json)
+After=network-online.target pve-cluster.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/ansible-patch/scripts/scheduler.py
+TimeoutStartSec=6h

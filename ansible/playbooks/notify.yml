@@ -1,0 +1,9 @@
+---
+# Einzelne Benachrichtigung senden (wird von run-patchweek.sh bei Fehlern genutzt)
+# Aufruf: ansible-playbook playbooks/notify.yml -e "notify_subject=..." -e "notify_body=..."
+- name: Benachrichtigung
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Senden
+      ansible.builtin.include_tasks: ../tasks/notify.yml

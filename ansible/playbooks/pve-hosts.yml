@@ -1,0 +1,207 @@
+---
+# =====================================================================
+#  Update-Woche 4 – Proxmox-VE-Knoten
+#
+#  Knoten werden STRIKT EINZELN gepatcht. Der Knoten, auf dem die
+#  Ansible-VM läuft (is_control_node: true), kommt zuletzt und startet
+#  zeitversetzt neu, damit der Lauf sauber zu Ende geht. Die Ansible-VM
+#  startet danach automatisch wieder (onboot=1).
+#
+#  Aufruf:  ansible-playbook playbooks/pve-hosts.yml
+# =====================================================================
+
+- name: "Woche 4 – Start"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Startmeldung
+      ansible.builtin.include_tasks: ../tasks/notify.yml
+      vars:
+        notify_subject: "Woche 4 (Proxmox-Hosts) gestartet"
+        notify_body: "Knoten: {{ groups['pve_nodes'] | join(', ') }}"
+
+- name: "Woche 4 – Proxmox-Knoten aktualisieren"
+  hosts: pve_nodes
+  gather_facts: true
+  serial: 1
+  max_fail_percentage: 0
+  order: inventory          # Control-Node im Inventar ans Ende stellen!
+
+  pre_tasks:
+    - name: Abbruch angefordert? (Datei STOP vom Panel / patchweek --stop)
+      ansible.builtin.meta: end_play
+      when: lookup('ansible.builtin.fileglob', playbook_dir ~ '/../STOP') | length > 0
+
+    - name: Control-Node ans Ende sortieren (Hinweis)
+      ansible.builtin.debug:
+        msg: >-
+          Achtung: {{ inventory_hostname }} ist der Control-Node, steht aber nicht an
+          letzter Stelle in pve_nodes. Bitte im Inventar ans Ende verschieben!
+      when:
+        - is_control_node | default(false) | bool
+        - inventory_hostname != groups['pve_nodes'][-1]
+
+  tasks:
+    - name: PVE-Version vorher
+      ansible.builtin.command: pveversion
+      register: _pve_before
+      changed_when: false
+
+    - name: Cluster vorhanden?
+      ansible.builtin.stat:
+        path: /etc/pve/corosync.conf
+      register: _corosync
+
+    - name: Cluster-Quorum prüfen (vorher)
+      ansible.builtin.command: pvecm status
+      register: _quorum
+      changed_when: false
+      failed_when: "'Quorate:          Yes' not in _quorum.stdout and 'Quorate: Yes' not in _quorum.stdout"
+      when: _corosync.stat.exists
+
+    - name: Laufende Backup-Jobs? (nicht während vzdump patchen)
+      ansible.builtin.command: pgrep -x vzdump
+      register: _vzdump_running
+      changed_when: false
+      failed_when: _vzdump_running.rc == 0
+
+    - name: Wartungsmodus aktivieren (HA-Gäste werden migriert, nicht auf dem Control-Node)
+      ansible.builtin.command: ha-manager crm-command node-maintenance enable {{ pve_nodename }}
+      when:
+        - pve_use_maintenance_mode | bool
+        - _corosync.stat.exists
+        - not (is_control_node | default(false) | bool)
+      changed_when: true
+
+    - name: Warten bis HA-Gäste migriert sind
+      ansible.builtin.pause:
+        seconds: 60
+      when:
+        - pve_use_maintenance_mode | bool
+        - _corosync.stat.exists
+        - not (is_control_node | default(false) | bool)
+
+    - name: Paketquellen aktualisieren
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: dist-upgrade (von Proxmox empfohlen, NIE nur "apt upgrade")
+      ansible.builtin.apt:
+        upgrade: dist
+        autoremove: false        # bei PVE bewusst aus – alte Kernel bleiben als Fallback
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      register: _apt
+
+    - name: Laufender vs. neuester installierter Kernel
+      ansible.builtin.shell: |
+        set -o pipefail
+        echo "running=$(uname -r)"
+        echo "newest=$(ls -1 /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | sort -V | tail -n1)"
+      args:
+        executable: /bin/bash
+      register: _kernel
+      changed_when: false
+
+    - name: Neustart-Entscheidung
+      ansible.builtin.set_fact:
+        _needs_reboot: >-
+          {{ (pve_reboot == 'always')
+             or (pve_reboot == 'auto' and
+                 (_kernel.stdout_lines[0].split('=')[1] != _kernel.stdout_lines[1].split('=')[1])) }}
+
+    - name: Neustart (nicht Control-Node)
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ reboot_timeout }}"
+        msg: "Neustart nach Proxmox-Update (Woche 4)"
+      when:
+        - _needs_reboot | bool
+        - not (is_control_node | default(false) | bool)
+        - not ansible_check_mode
+
+    - name: PVE-Dienste laufen
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+      check_mode: true
+      register: _svc
+      failed_when: _svc.changed
+      loop: [pve-cluster, pvedaemon, pveproxy, pvestatd]
+      when: not (is_control_node | default(false) | bool and _needs_reboot | bool)
+
+    - name: Quorum nach Neustart wieder da
+      ansible.builtin.command: pvecm status
+      register: _quorum_after
+      changed_when: false
+      retries: 20
+      delay: 15
+      until: "'Quorate:' in _quorum_after.stdout and 'Yes' in (_quorum_after.stdout_lines | select('search', 'Quorate:') | first)"
+      when: _corosync.stat.exists
+
+    - name: Wartungsmodus deaktivieren
+      ansible.builtin.command: ha-manager crm-command node-maintenance disable {{ pve_nodename }}
+      when:
+        - pve_use_maintenance_mode | bool
+        - _corosync.stat.exists
+        - not (is_control_node | default(false) | bool)
+      changed_when: true
+
+    - name: PVE-Version nachher
+      ansible.builtin.command: pveversion
+      register: _pve_after
+      changed_when: false
+
+    - name: Ergebnis merken
+      ansible.builtin.set_fact:
+        patch_result: >-
+          {{ inventory_hostname }}: {{ _pve_before.stdout }} -> {{ _pve_after.stdout }},
+          Reboot={{ ('in ' ~ pve_control_node_reboot_delay_min ~ ' min geplant')
+                    if (_needs_reboot | bool and is_control_node | default(false) | bool)
+                    else ('ja' if _needs_reboot | bool else 'nein') }}
+        patch_data:
+          packages: "{{ (_apt.stdout_lines | default([]) | select('match', '^(Setting up|Entpacken|Unpacking) ') | list | length) }}"
+          pve_version_before: "{{ _pve_before.stdout }}"
+          pve_version_after: "{{ _pve_after.stdout }}"
+          reboot: "{{ ('scheduled' if (is_control_node | default(false) | bool) else 'done') if _needs_reboot | bool else 'no' }}"
+          kernel: "{{ _kernel.stdout_lines[1].split('=')[1] }}"
+
+- name: "Woche 4 – Abschluss"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Betroffene Proxmox-Knoten
+      ansible.builtin.set_fact:
+        _targets: "{{ groups['pve_nodes'] }}"
+        _run_label: Woche 4
+
+    - name: Zusammenfassung erstellen
+      ansible.builtin.set_fact:
+        _summary: "{{ _summary | default([]) + [hostvars[item].patch_result | default(item ~ ': FEHLER oder nicht erreicht – prüfen!')] }}"
+      loop: "{{ _targets }}"
+
+    - name: Status für Dashboard schreiben
+      ansible.builtin.include_tasks: ../tasks/write_status.yml
+
+    - name: Zusammenfassung anzeigen
+      ansible.builtin.debug:
+        var: _summary
+
+    - name: Abschlussmeldung
+      ansible.builtin.include_tasks: ../tasks/notify.yml
+      vars:
+        notify_subject: "Woche 4 (Proxmox-Hosts) abgeschlossen"
+        notify_body: "{{ _summary | join('\n') }}"
+
+- name: "Woche 4 – Control-Node zeitversetzt neu starten"
+  hosts: pve_nodes
+  gather_facts: false
+  tasks:
+    - name: Neustart des Control-Nodes planen
+      ansible.builtin.command: >-
+        shutdown -r +{{ pve_control_node_reboot_delay_min }}
+        "Proxmox-Patch Woche 4: geplanter Neustart"
+      when:
+        - is_control_node | default(false) | bool
+        - hostvars[inventory_hostname]._needs_reboot | default(false) | bool
+        - not ansible_check_mode
+      changed_when: true

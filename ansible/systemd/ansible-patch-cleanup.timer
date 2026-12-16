@@ -1,0 +1,8 @@
+[Unit]
+Description=Pre-Update-Snapshots aufräumen: jeden Sonntag 03:00
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,30 @@
+# =====================================================================
+#  fail2ban in der Ansible-VM (vom Installer verwaltet – wird bei --update überschrieben)
+#  Eigene Ausnahmen: /etc/fail2ban/jail.d/zz-eigene.local  (z. B. ignoreip = 192.168.1.0/24)
+#  Entsperren:       fail2ban-client unban <IP>      Status: fail2ban-client status sshd
+# =====================================================================
+[DEFAULT]
+backend          = systemd
+banaction        = nftables-multiport
+bantime          = 1h
+bantime.increment = true
+bantime.maxtime  = 1w
+findtime         = 10m
+maxretry         = 5
+ignoreip         = 127.0.0.1/8 ::1
+# sperren + Meldung über Apprise (Konfiguration "patch")
+action           = %(action_)s
+                   apprise-api[jail="%(__name__)s"]
+
+[sshd]
+enabled = true
+port    = ssh
+# Debian 13: Unit heißt ssh.service, Anmeldungen laufen über sshd-session
+journalmatch = _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service + _COMM=sshd + _COMM=sshd-session
+
+# Fehlgeschlagene Logins im Patch-Panel (Port 8089)
+[ansible-patch-web]
+enabled     = true
+port        = 8089
+filter      = ansible-patch-web
+journalmatch = _SYSTEMD_UNIT=ansible-patch-web.service

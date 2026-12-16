@@ -1,0 +1,309 @@
+---
+# =====================================================================
+#  Patch-Welle für Linux-VMs/LXCs + deren Docker-Container (Wochen 1–3)
+#
+#  Aufruf:  ansible-playbook playbooks/patch-week.yml -e patch_week=1
+#           ansible-playbook playbooks/patch-week.yml -e patch_week=manual -e patch_limit=server1
+#           ansible-playbook playbooks/patch-week.yml -e patch_week=web2      (Webserver Abschnitt 2)
+#           ansible-playbook playbooks/patch-week.yml -e patch_week=server -e patch_limit=web01  (ein Server, egal welche Welle)
+#  Testlauf: zusätzlich --check (keine Änderungen, keine Snapshots)
+# =====================================================================
+
+- name: "Patch-Woche {{ patch_week }} – Start"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Patch-Woche gültig?
+      ansible.builtin.assert:
+        that:
+          - (patch_week | string) in ['1', '2', '3', 'web1', 'web2', 'web3', 'manual', 'server']
+          - (patch_week | string) != 'server' or (patch_limit | default('') | length > 0)
+        fail_msg: "patch_week muss 1, 2, 3, web1, web2, web3, manual oder server (mit patch_limit) sein (Woche 4 = playbooks/pve-hosts.yml)."
+
+    - name: Startmeldung
+      ansible.builtin.include_tasks: ../tasks/notify.yml
+      vars:
+        notify_subject: "Woche {{ patch_week }} gestartet"
+        notify_body: "Gäste: {{ groups[('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week)))] | default([]) | join(', ') }}"
+
+- name: "Patch-Woche {{ patch_week }} – Gäste aktualisieren"
+  hosts: "{{ ('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week))) ~ ((':&' ~ patch_limit) if (patch_limit | default('') | length > 0) else '') }}"
+  gather_facts: true
+  become: "{{ guest_become | default(false) }}"     # Benutzer != root -> sudo
+  serial: "{{ patch_serial | default('25%') }}"
+  max_fail_percentage: "{{ patch_max_fail_percentage | default(0) }}"
+  order: inventory
+
+  pre_tasks:
+    - name: Abbruch angefordert? (Datei STOP vom Panel / patchweek --stop)
+      ansible.builtin.meta: end_play
+      when: lookup('ansible.builtin.fileglob', playbook_dir ~ '/../STOP') | length > 0
+
+    - name: Zweiter Versuch – nur die übersprungenen Server
+      ansible.builtin.meta: end_host
+      when:
+        - patch_only | default('') | length > 0
+        - inventory_hostname not in (patch_only | split(','))
+
+    # Optionen je Server aus dem Panel (Server & Plan -> ⋯ -> Optionen): hostopts.json
+    #   {"web01": {"hold": ["mariadb-server"], "skip": ["2026-12-24", "2026-12-27..2027-01-02"]}}
+    - name: Server-Optionen laden, Zeitmessung starten
+      ansible.builtin.set_fact:
+        _t0: "{{ now().timestamp() | int }}"
+        _hostopts: "{{ ((lookup('ansible.builtin.file', playbook_dir ~ '/../hostopts.json', errors='ignore') | default('{}', true)) | from_json).get(inventory_hostname, {}) }}"
+
+    - name: Ausnahme-Tag heute?
+      ansible.builtin.set_fact:
+        _skip_today: >-
+          {% set t = now().strftime('%Y-%m-%d') %}{% set ns = namespace(hit=false) %}{% for e in _hostopts.skip | default([]) %}{% set p = (e | string).split('..') %}{% if (p | length == 1 and p[0] == t) or (p | length == 2 and p[0] <= t <= p[1]) %}{% set ns.hit = true %}{% endif %}{% endfor %}{{ ns.hit }}
+
+    - name: Ausnahme-Tag – Server heute auslassen (gilt nicht für „Jetzt updaten“)
+      when: _skip_today | bool and (patch_week | string) != 'server'
+      block:
+        - name: Ergebnis „ausgelassen“ merken
+          ansible.builtin.set_fact:
+            patch_result: "{{ inventory_hostname }}: ausgelassen (Ausnahme-Tag)"
+            patch_data: {skipped: true, packages: 0, reboot: "no"}
+        - name: Hinweis
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }} hat heute einen Ausnahme-Tag und wird ausgelassen."
+        - name: Server auslassen
+          ansible.builtin.meta: end_host
+
+  tasks:
+    - name: Nur Linux (Debian/Ubuntu oder RHEL/Rocky/Alma/Fedora)
+      ansible.builtin.assert:
+        that: ansible_facts.os_family in ['Debian', 'RedHat']
+        fail_msg: "{{ inventory_hostname }} ({{ ansible_facts.distribution }}) wird nicht unterstützt."
+
+    # Hänger-Erkennung: dauert ein Schritt länger als patch_hang_timeout (Standard 30 Min.),
+    # wird der Server übersprungen und am Ende des Laufs noch einmal versucht (dann max. 10 Min.).
+    - name: Aktualisieren (mit Hänger-Erkennung)
+      timeout: "{{ (patch_retry_timeout | default(600)) if (patch_retry | default(false) | bool) else (patch_hang_timeout | default(1800)) }}"
+      block:
+        # ---------------- Debian / Ubuntu ----------------
+        - name: "[Debian] Paketquellen aktualisieren"
+          ansible.builtin.apt:
+            update_cache: true
+            cache_valid_time: 0
+          when: ansible_facts.os_family == 'Debian'
+
+        - name: "[Debian] Paket-Sperren anwenden (apt-mark hold, aus dem Panel)"
+          ansible.builtin.shell: |
+            f=/var/lib/ansible-patch-holds
+            new="{{ _hostopts.hold | default([]) | map('regex_replace', '[^a-z0-9+.:-]', '') | join(' ') }}"
+            old="$(cat "$f" 2>/dev/null || true)"
+            ch=0
+            for p in $old; do case " $new " in *" $p "*) ;; *) apt-mark unhold "$p" >/dev/null 2>&1 && ch=1;; esac; done
+            for p in $new; do apt-mark showhold | grep -qx "$p" || { apt-mark hold "$p" >/dev/null 2>&1 && ch=1; }; done
+            if [ -n "$new$old" ]; then printf '%s\n' "$new" > "$f"; fi
+            [ "$ch" = 1 ] && echo changed || true
+          register: _holds
+          changed_when: "'changed' in _holds.stdout"
+          when: ansible_facts.os_family == 'Debian'
+
+        - name: Zeit nach Paketquellen
+          ansible.builtin.set_fact:
+            _t_upd: "{{ now().timestamp() | int }}"
+
+        - name: "[Debian] Ausstehende Updates ermitteln"
+          ansible.builtin.command: apt-get -s -o Debug::NoLocking=1 {{ 'dist-upgrade' if apt_upgrade_mode in ['dist', 'full'] else 'upgrade' }}
+          register: _pending_deb
+          changed_when: false
+          check_mode: false
+          when: ansible_facts.os_family == 'Debian'
+
+        # ---------------- RHEL-Familie ----------------
+        - name: "[RedHat] Ausstehende Updates ermitteln"
+          ansible.builtin.command: dnf -q check-update
+          register: _pending_rh
+          changed_when: false
+          check_mode: false
+          failed_when: _pending_rh.rc not in [0, 100]
+          when: ansible_facts.os_family == 'RedHat'
+
+        - name: Anzahl Updates
+          ansible.builtin.set_fact:
+            pending_count: >-
+              {{ (_pending_deb.stdout_lines | default([]) | select('match', '^Inst ') | list | length)
+                 if ansible_facts.os_family == 'Debian'
+                 else (_pending_rh.stdout_lines | default([]) | select('match', '^\\S+\\.\\S+\\s') | list | length) }}
+
+        - name: Sicherung vor Update (Snapshot/vzdump)
+          ansible.builtin.include_tasks: ../tasks/pre_update_backup.yml
+          when:
+            - pending_count | int > 0
+            - not ansible_check_mode
+            - (pre_update_method | default('snapshot')) != 'none'
+            - not (external_server | default(false) | bool)     # externe Server: kein Proxmox -> keine Sicherung
+
+        - name: Zeit nach Sicherung
+          ansible.builtin.set_fact:
+            _t_snap: "{{ now().timestamp() | int }}"
+
+        - name: "[Debian] Updates installieren"
+          ansible.builtin.apt:
+            upgrade: "{{ apt_upgrade_mode }}"
+            autoremove: "{{ apt_autoremove }}"
+            autoclean: true
+            lock_timeout: 300         # z. B. wenn ein abgebrochener Versuch apt noch blockiert
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+          when:
+            - pending_count | int > 0
+            - ansible_facts.os_family == 'Debian'
+
+        - name: "[RedHat] Updates installieren"
+          ansible.builtin.dnf:
+            name: "*"
+            state: latest
+            update_cache: true
+            exclude: "{{ _hostopts.hold | default([]) }}"
+          when:
+            - pending_count | int > 0
+            - ansible_facts.os_family == 'RedHat'
+
+        - name: Zeit nach Paket-Installation
+          ansible.builtin.set_fact:
+            _t_inst: "{{ now().timestamp() | int }}"
+
+        # ---------------- Docker-Container ----------------
+        - name: Docker-Container aktualisieren
+          ansible.builtin.include_tasks: ../tasks/docker_update.yml
+          when: docker_update | default(true) | bool
+
+        - name: Zeit nach Docker
+          ansible.builtin.set_fact:
+            _t_docker: "{{ now().timestamp() | int }}"
+
+        # ---------------- Neustart ----------------
+        - name: "[Debian] Neustart erforderlich?"
+          ansible.builtin.stat:
+            path: /var/run/reboot-required
+          register: _rr_deb
+          when: ansible_facts.os_family == 'Debian'
+
+        - name: "[RedHat] Neustart erforderlich?"
+          ansible.builtin.command: needs-restarting -r
+          register: _rr_rh
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: ansible_facts.os_family == 'RedHat'
+
+        - name: Neustart-Status zusammenfassen
+          ansible.builtin.set_fact:
+            _guest_needs_reboot: "{{ (_rr_deb.stat.exists | default(false)) if ansible_facts.os_family == 'Debian' else (_rr_rh.rc | default(0) == 1) }}"
+
+        - name: Neustart durchführen
+          ansible.builtin.reboot:
+            reboot_timeout: "{{ reboot_timeout }}"
+            msg: "Neustart nach Patch-Woche {{ patch_week }}"
+          when:
+            - (_guest_needs_reboot | bool)
+            - reboot_allowed | bool
+      rescue:
+        - name: Hänger erkannt?
+          ansible.builtin.set_fact:
+            _hang: "{{ (ansible_failed_result.msg | default('')) is search('expected time frame|[Tt]imed out|[Tt]imeout') }}"
+
+        - name: Server merken, um ihn am Ende noch einmal zu versuchen
+          ansible.builtin.lineinfile:
+            path: "{{ playbook_dir }}/../status/retry-hosts.txt"
+            line: "{{ inventory_hostname }}"
+            create: true
+            mode: "0644"
+          delegate_to: localhost
+          become: false
+          check_mode: false
+          when: _hang | bool and not (patch_retry | default(false) | bool)
+
+        - name: Hinweis – Server übersprungen
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }} hängt ({{ ansible_failed_task.name | default('') }}) – wird übersprungen und am Ende noch einmal versucht."
+          when: _hang | bool and not (patch_retry | default(false) | bool)
+
+        - name: Server für diesen Durchgang beenden
+          ansible.builtin.meta: end_host
+          when: _hang | bool and not (patch_retry | default(false) | bool)
+
+        - name: Fehler weitergeben
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }}: {{ 'hängt auch beim zweiten Versuch (Limit ' ~ ((patch_retry_timeout | default(600)) | int // 60) ~ ' Min.) – abgebrochen'
+                 if (_hang | bool) else 'Update fehlgeschlagen' }}
+              ({{ ansible_failed_task.name | default('?') }}):
+              {{ ansible_failed_result.msg | default('') | truncate(300) }}
+
+    - name: Hinweis – Neustart ausstehend, aber nicht erlaubt
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} benötigt einen Neustart (reboot_allowed=false) – manuell einplanen!"
+      when:
+        - (_guest_needs_reboot | bool)
+        - not (reboot_allowed | bool)
+
+    - name: Funktionsprüfung
+      ansible.builtin.include_tasks: ../tasks/health_check.yml
+
+    - name: Zeit am Ende
+      ansible.builtin.set_fact:
+        _t_end: "{{ now().timestamp() | int }}"
+
+    - name: Ergebnis merken
+      ansible.builtin.set_fact:
+        patch_result: >-
+          {{ inventory_hostname }}: {{ pending_count }} Pakete,
+          Sicherung={{ pre_update_snapshot | default('-') }},
+          Reboot={{ 'ja' if ((_guest_needs_reboot | bool) and reboot_allowed | bool) else ('AUSSTEHEND' if (_guest_needs_reboot | bool) else 'nein') }}
+        patch_data:
+          packages: "{{ pending_count | int }}"
+          snapshot: "{{ pre_update_snapshot | default('') }}"
+          reboot: "{{ 'done' if ((_guest_needs_reboot | bool) and reboot_allowed | bool) else ('pending' if (_guest_needs_reboot | bool) else 'no') }}"
+          os: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          kernel: "{{ ansible_facts.kernel }}"
+          holds: "{{ _hostopts.hold | default([]) }}"
+          duration: "{{ _t_end | int - _t0 | int }}"
+          # Sekunden je Schritt (Panel -> Statistik): Paketquellen, Sicherung, Installation, Docker, Neustart+Prüfung
+          steps:
+            apt_update: "{{ _t_upd | int - _t0 | int }}"
+            snapshot: "{{ _t_snap | int - _t_upd | int }}"
+            install: "{{ _t_inst | int - _t_snap | int }}"
+            docker: "{{ _t_docker | int - _t_inst | int }}"
+            reboot_check: "{{ _t_end | int - _t_docker | int }}"
+
+- name: "Patch-Woche {{ patch_week }} – Abschluss"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Betroffene Server dieses Laufs (Gruppe, ggf. eingeschränkt mit patch_limit)
+      ansible.builtin.set_fact:
+        _targets: "{{ query('inventory_hostnames', ('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week))) ~ ((':&' ~ patch_limit) if (patch_limit | default('') | length > 0) else '')) }}"
+        _run_label: "{{ 'Manuell' if (patch_week | string) == 'manual' else ('Webserver Abschnitt ' ~ (patch_week | string)[-1] if (patch_week | string) is match('web') else 'Woche ' ~ patch_week) }}"
+
+    - name: Zweiter Versuch – nur die übersprungenen Server auswerten
+      ansible.builtin.set_fact:
+        _targets: "{{ _targets | intersect(patch_only | split(',')) }}"
+      when: patch_only | default('') | length > 0
+
+    - name: Übersprungene Server (hängen) erst nach dem zweiten Versuch auswerten
+      ansible.builtin.set_fact:
+        _targets: "{{ _targets | difference(lookup('ansible.builtin.file', playbook_dir ~ '/../status/retry-hosts.txt', errors='ignore') | default('', true) | split('\n')) }}"
+      when: not (patch_retry | default(false) | bool)
+
+    - name: Zusammenfassung erstellen (Hosts ohne Ergebnis = Fehler/abgebrochen)
+      ansible.builtin.set_fact:
+        _summary: "{{ _summary | default([]) + [hostvars[item].patch_result | default(item ~ ': FEHLER oder nicht erreicht – prüfen!')] }}"
+      loop: "{{ _targets }}"
+
+    - name: Status für Dashboard schreiben
+      ansible.builtin.include_tasks: ../tasks/write_status.yml
+
+    - name: Zusammenfassung anzeigen
+      ansible.builtin.debug:
+        var: _summary
+
+    - name: Abschlussmeldung
+      ansible.builtin.include_tasks: ../tasks/notify.yml
+      vars:
+        notify_subject: "Woche {{ patch_week }} abgeschlossen"
+        notify_body: "{{ _summary | join('\n') }}"

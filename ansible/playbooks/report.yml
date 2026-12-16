@@ -1,0 +1,31 @@
+---
+# =====================================================================
+#  Vorab-Report: welche Updates stehen wo an? (ändert nichts)
+#  Aufruf:  ansible-playbook playbooks/report.yml [-l patch_week_3]
+# =====================================================================
+- name: Ausstehende Updates ermitteln
+  hosts: patch_week_1:patch_week_2:patch_week_3:patch_manual:pve_nodes
+  gather_facts: false
+  become: "{{ guest_become | default(false) }}"
+
+  tasks:
+    - name: Paketliste aktualisieren
+      ansible.builtin.apt:
+        update_cache: true
+      changed_when: false
+
+    - name: Upgradefähige Pakete
+      ansible.builtin.command: apt list --upgradable
+      register: _upg
+      changed_when: false
+
+    - name: Neustart ausstehend?
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: _rr
+
+    - name: Ergebnis
+      ansible.builtin.debug:
+        msg: >-
+          {{ (_upg.stdout_lines | select('search', '/') | list | length) }} Updates,
+          Reboot ausstehend: {{ _rr.stat.exists }}

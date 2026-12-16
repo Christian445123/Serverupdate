@@ -1,0 +1,1119 @@
+#!/usr/bin/env python3
+"""
+webadmin.py – Weboberfläche zum Anpassen des Patch-Plans.
+
+    http://<ansible-vm>:8089      Login: admin / WEB_PASSWORD aus /opt/ansible-ui/.env
+
+Pro Server lässt sich der Update-Modus ändern (Woche 1/2/3, nur manuell, nie).
+Beim Speichern werden servers.json / external.json geschrieben, das Inventar
+neu erzeugt und status.json aktualisiert. SSH-Keys und neue externe Server
+richtet weiterhin der Assistent ein (setup-servers), weil dafür Passwörter
+bzw. Keys eingegeben werden müssen.
+"""
+import base64
+import datetime
+import hmac
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BASE = os.environ.get("ANSIBLE_DIR", "/opt/ansible-patch")
+ENV_FILE = os.environ.get("WEBADMIN_ENV", "/opt/ansible-ui/.env")
+PORT = int(os.environ.get("WEBADMIN_PORT", "8089"))
+LOCK = threading.Lock()
+SLOCK = threading.Lock()   # Einstellungen/Passwort
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(BASE, "scripts", file))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+setup = load("setup", "setup-servers.py")
+plan = load("patchplan", "patchplan.py")
+
+
+def admin_password():
+    with open(ENV_FILE) as f:
+        for line in f:
+            if line.startswith(("WEB_PASSWORD=", "SEMAPHORE_ADMIN_PASSWORD=")):
+                return line.split("=", 1)[1].strip()
+    return None
+
+
+CACHE = {"t": 0, "servers": None}
+CACHE_SEC = 600
+
+
+def servers(refresh=False):
+    """Proxmox-Abfrage dauert je nach Anzahl Gäste bis zu ~1 Minute -> 10 Minuten zwischenspeichern."""
+    if refresh or CACHE["servers"] is None or time.time() - CACHE["t"] > CACHE_SEC:
+        r = subprocess.run([sys.executable, "-I", setup.DISCOVER, "--list-json"],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError("Server-Erkennung fehlgeschlagen: " + (r.stderr or r.stdout).strip()[-800:])
+        CACHE.update(t=time.time(), servers=json.loads(r.stdout))
+    return CACHE["servers"]
+
+
+def warm():
+    try:
+        with LOCK:
+            servers()
+    except Exception as e:  # noqa: BLE001
+        print("webadmin: Vorab-Erkennung fehlgeschlagen:", e, file=sys.stderr)
+
+
+def collect(refresh=False):
+    st = setup.load_settings()
+    rows = []
+    for s in servers(refresh):
+        e = st.get(str(s["vmid"]), {})
+        mode = e.get("mode") or s["week"]
+        rows.append({"kind": "pve", "id": str(s["vmid"]), "name": s["name"], "ip": s["ip"],
+                     "type": s["type"], "user": s["user"], "mode": "1" if s["self"] else mode,
+                     "self": s["self"], "key_ok": True if s["self"] else e.get("key_ok", None),
+                     "new": not e and not s["self"]})
+    for n, e in setup.load_external().items():
+        rows.append({"kind": "ext", "id": n, "name": n, "ip": f"{e['host']}" + (f":{e['port']}" if e.get("port", 22) != 22 else ""),
+                     "type": "extern", "user": e.get("user", "root"), "mode": e.get("mode", "manual"),
+                     "self": False, "key_ok": e.get("key_ok", False), "new": False})
+    last = {x.get("name"): x.get("last") for x in read_status().get("servers", [])}
+    opts = hostopts_load()
+    for r in rows:
+        r["last"] = last.get(r["name"])
+        o = opts.get(r["name"], {})
+        r["hold"], r["skip"] = o.get("hold", []), o.get("skip", [])
+        nxt = setup.mode_next(r["mode"]) if r["key_ok"] is not False else None
+        r["next"] = nxt.strftime("%a %d.%m.%Y %H:%M").replace("Tue", "Di").replace("Mon", "Mo").replace(
+            "Wed", "Mi").replace("Thu", "Do").replace("Fri", "Fr").replace("Sat", "Sa").replace("Sun", "So") if nxt else None
+    order = {"1": 0, "2": 1, "3": 2, "web1": 3, "web2": 4, "web3": 5, "manual": 6, "never": 7}
+    rows.sort(key=lambda r: (order.get(r["mode"], 9), r["kind"], r["name"]))
+    nxt4 = setup.next_run(4)
+    return {"servers": rows, "web": setup.web_conf(), "proxmox_next": nxt4.strftime("%d.%m.%Y %H:%M") if nxt4 else None,
+            "read_at": datetime.datetime.fromtimestamp(CACHE["t"]).strftime("%H:%M")}
+
+
+def save(changes):
+    valid = set(setup.MODES)
+    st = setup.load_settings()
+    ext = setup.load_external()
+    names = {}
+    for s in servers():
+        names[str(s["vmid"])] = s
+    for c in changes:
+        mode = c.get("mode")
+        if mode not in valid:
+            raise ValueError(f"ungültiger Modus: {mode}")
+        if c.get("kind") == "pve":
+            vid = str(c.get("id"))
+            if vid not in names or names[vid]["self"]:
+                continue
+            e = st.get(vid, {"name": names[vid]["name"], "user": names[vid]["user"]})
+            e["mode"] = mode
+            st[vid] = e
+        elif c.get("kind") == "ext" and c.get("id") in ext:
+            ext[c["id"]]["mode"] = mode
+    setup.save_settings(st)
+    setup.save_external(ext)
+    subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "discover-inventory.py"), "--no-push-keys"],
+                   capture_output=True)
+    subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "status.py")], capture_output=True)
+    CACHE["t"] = 0
+
+
+# ---------------------------------------------------------------- Läufe starten
+LOG_DIR = os.environ.get("PATCH_LOG_DIR", "/var/log/ansible-patch")
+RUNNER = os.path.join(BASE, "scripts", "run-patchweek.sh")
+SELFUPD = os.path.join(BASE, "scripts", "selfupdate.sh")
+UPLOAD_DIR = os.environ.get("WEBADMIN_UPLOADS", "/var/lib/ansible-patch/upload")
+BACKUP_DIR = "/var/backups/ansible-patch"
+HOSTOPTS = os.path.join(BASE, "hostopts.json")
+JOB = {"proc": None, "unit": None, "label": None, "started": None, "rc": None, "file": None}
+JOB_FILE = os.path.join(os.environ.get("WEBADMIN_STATE", "/run"), "ansible-patch-web-job.json")
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def build_args(b):
+    check = ["--check"] if b.get("check") else []
+    a = b.get("action")
+    if a == "auto":
+        return [] + check, "Automatik (aktuelle Woche)"
+    if a == "week" and str(b.get("week")) in ("1", "2", "3", "4"):
+        return ["--week", str(b["week"])] + check, f"Woche {b['week']}"
+    if a == "week" and str(b.get("week")) in ("web1", "web2", "web3"):
+        return ["--web", str(b["week"])[-1]] + check, f"Webserver Abschnitt {str(b['week'])[-1]}"
+    if a == "manual":
+        srv = str(b.get("server") or "")
+        if srv and not re.fullmatch(r"[A-Za-z0-9_.-]+", srv):
+            raise ValueError("ungültiger Servername")
+        return ["--manual"] + ([srv] if srv else []) + check, "Manuell" + (f" ({srv})" if srv else " (alle)")
+    if a in ("server", "reboot", "rollback"):
+        srv = str(b.get("server") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", srv):
+            raise ValueError("ungültiger Servername")
+        if a == "server":
+            return ["--server", srv] + check, f"Server {srv}"
+        if a == "reboot":
+            return ["--reboot", srv] + check, f"Neustart {srv}"
+        snap = str(b.get("snapshot") or "")
+        if snap and not re.fullmatch(r"[A-Za-z0-9_.-]+", snap):
+            raise ValueError("ungültiger Snapshot-Name")
+        if b.get("confirm") != srv:
+            raise ValueError("Zur Bestätigung den Servernamen eintippen.")
+        return ["--rollback", srv] + ([snap] if snap else []), f"Rollback {srv}" + (f" → {snap}" if snap else "")
+    if a == "snapshots":
+        return ["--snapshots"], "Snapshots einlesen"
+    if a == "report":
+        return ["--report"], "Report – anstehende Updates"
+    if a == "discover":
+        return ["--discover"], "Server-Erkennung"
+    if a == "cleanup":
+        return ["--cleanup"] + check, "Snapshots aufräumen"
+    if a == "selfupdate":
+        st = notifier.load()
+        if b.get("file"):
+            f = os.path.join(UPLOAD_DIR, os.path.basename(str(b["file"])))
+            if not os.path.isfile(f):
+                raise ValueError("Hochgeladene Datei nicht gefunden.")
+            return ["--file", f], "System aktualisieren (Datei)"
+        repo = st.get("update_repo") or ""
+        if not repo:
+            raise ValueError("Erst unter Einstellungen → System aktualisieren das GitHub-Repository eintragen.")
+        return ["--github", repo, "--ref", st.get("update_ref") or "latest"], f"System aktualisieren ({repo})"
+    if a == "restore":
+        f = os.path.join(BACKUP_DIR, os.path.basename(str(b.get("backup") or "")))
+        if not re.fullmatch(r"code-\d{8}-\d{6}\.tgz", os.path.basename(f)) or not os.path.isfile(f):
+            raise ValueError("Sicherung nicht gefunden.")
+        return ["--restore", f], "Vorherige Version wiederherstellen"
+    raise ValueError("unbekannte Aktion")
+
+
+def start_job(b):
+    args, label = build_args(b)
+    if job_state()["running"]:
+        raise RuntimeError("Es läuft bereits ein Lauf aus dieser Seite.")
+    os.makedirs(LOG_DIR, exist_ok=True)
+    path = os.path.join(LOG_DIR, "web_last.log")
+    rcf = path + ".rc"
+    open(path, "w").close()
+    if os.path.exists(rcf):
+        os.remove(rcf)
+    env = dict(os.environ, PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+               ANSIBLE_FORCE_COLOR="0")
+    # Exit-Code in eine Datei schreiben, damit das Ergebnis auch nach einem Neustart der Seite bekannt ist
+    runner = SELFUPD if b.get("action") in ("selfupdate", "restore") else RUNNER
+    cmd = ["bash", "-c", 'bash "$0" "$@" >>"$LOGF" 2>&1; echo $? >"$LOGF.rc"', runner] + args
+    env["LOGF"] = path
+    JOB.update(proc=None, unit=None, label=label + (" [Testlauf]" if "--check" in args else ""),
+               started=datetime.datetime.now().strftime("%d.%m.%Y %H:%M:%S"), rc=None, file=path)
+    if shutil.which("systemd-run"):
+        # eigene systemd-Unit: der Lauf überlebt einen Neustart dieser Weboberfläche
+        unit = "ansible-patch-web-run-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        r = subprocess.run(["systemd-run", f"--unit={unit}", "--collect", "--quiet", f"--working-directory={BASE}",
+                            "-E", f"PATH={env['PATH']}", "-E", "ANSIBLE_FORCE_COLOR=0", "-E", f"LOGF={path}"] + cmd,
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            JOB["unit"] = unit
+        else:
+            sys.stderr.write("webadmin: systemd-run fehlgeschlagen, starte direkt: " + r.stderr.strip() + "\n")
+    if not JOB["unit"]:
+        JOB["proc"] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, cwd=BASE, env=env, start_new_session=True)
+    with open(JOB_FILE, "w") as f:
+        json.dump({k: JOB[k] for k in ("unit", "label", "started", "file")}, f)
+
+
+def job_state():
+    if JOB["file"] is None and os.path.exists(JOB_FILE):
+        try:   # nach einem Neustart der Seite den letzten Lauf wieder anzeigen
+            with open(JOB_FILE) as f:
+                JOB.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+    running = False
+    if JOB["file"]:
+        rcf = JOB["file"] + ".rc"
+        if os.path.exists(rcf):
+            try:
+                JOB["rc"] = int(open(rcf).read().strip() or 1)
+            except ValueError:
+                JOB["rc"] = 1
+        elif JOB["proc"] is not None:
+            running = JOB["proc"].poll() is None
+        elif JOB.get("unit"):
+            r = subprocess.run(["systemctl", "is-active", JOB["unit"]], capture_output=True, text=True)
+            running = r.stdout.strip() in ("active", "activating", "deactivating")
+            if not running:
+                JOB["rc"] = -1   # abgebrochen (z. B. VM-Neustart)
+    st = {"running": running, "label": JOB["label"], "started": JOB["started"], "rc": JOB["rc"],
+          "stopping": os.path.exists(os.path.join(BASE, "STOP")),
+          "log": tail(JOB["file"]) if JOB["file"] else "", "source": "panel"}
+    cur = current_run()
+    if cur:   # läuft gerade ein Patch (Zeitplan, Konsole oder diese Seite)?
+        st.update(running=True, label=cur["label"] + (" [Testlauf]" if cur.get("check") else ""),
+                  started=cur["started"], since=cur["start"], step_since=cur.get("step_start"),
+                  task=cur["task"], host=cur["host"], progress=cur["progress"])
+        if not running:
+            st.update(source="extern", log=tail(cur.get("log", ""))[-60000:], rc=None)
+    return st
+
+
+def current_run():
+    path = os.path.join(BASE, "status", "current.json")
+    try:
+        with open(path) as f:
+            cur = json.load(f)
+        try:
+            os.kill(int(cur["pid"]), 0)      # Prozess lebt noch?
+        except PermissionError:
+            pass                             # lebt (gehört root)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    cur["started"] = datetime.datetime.fromisoformat(cur["start"]).strftime("%d.%m.%Y %H:%M:%S")
+    task, host = "", ""
+    for line in reversed(tail(cur.get("log", ""), 300).splitlines()):
+        if not task and line.startswith(("TASK [", "PLAY [")):
+            task = line.split("[", 1)[1].rsplit("]", 1)[0]
+        m = re.match(r"^(?:ok|changed|fatal|failed|skipping): \[([^\]]+)\]", line)
+        if not host and m and m.group(1) != "localhost":
+            host = m.group(1)
+        if task and host:
+            break
+    cur["task"], cur["host"] = task, host
+    cur["progress"] = run_progress(cur)
+    return cur
+
+
+def _step_log(cur):
+    """Logteil des aktuellen Schritts (ab der letzten '=== … ===' Zeile)."""
+    txt = tail(cur.get("log", ""), 20000)
+    i = txt.rfind("\n=== ")
+    return txt[i + 1:] if i >= 0 else txt
+
+
+def avg_per_host(label):
+    """Durchschnittliche Minuten pro Server aus früheren echten Läufen mit gleicher Bezeichnung."""
+    vals = []
+    base = re.sub(r" \[Testlauf\]$", "", label)
+    for r in runs(200):
+        try:
+            if r.get("hosts") and not r.get("check") and r.get("run", "").split(" (")[0] == base.split(" (")[0]:
+                m = (datetime.datetime.fromisoformat(r["end"]) - datetime.datetime.fromisoformat(r["start"])).total_seconds() / 60
+                vals.append(m / r["hosts"])
+        except (KeyError, ValueError, TypeError):
+            pass
+    vals = sorted(vals)[-10:]
+    return vals[len(vals) // 2] if vals else (8.0 if "Proxmox" in label else 6.0)
+
+
+def run_progress(cur):
+    total = int(cur.get("total") or 0)
+    seg = _step_log(cur)
+    done, failed, in_task = set(), set(), False
+    for line in seg.splitlines():
+        if line.startswith("TASK ["):
+            in_task = line.startswith("TASK [Ergebnis merken]")
+            continue
+        m = re.match(r"^(ok|changed|fatal|failed): \[([^\]]+)\]", line)
+        if m:
+            h = m.group(2).split(" -> ")[0]
+            if m.group(1) in ("fatal", "failed"):
+                failed.add(h)
+            elif in_task:
+                done.add(h)
+        m = re.match(r"^(\S+)\s+: ok=\d+.*unreachable=([1-9])", line)
+        if m:
+            failed.add(m.group(1))
+    finished = len(done | failed)
+    try:
+        elapsed = (datetime.datetime.now(datetime.timezone.utc)
+                   - datetime.datetime.fromisoformat(cur.get("step_start") or cur["start"])).total_seconds() / 60
+    except (ValueError, KeyError, TypeError):
+        elapsed = 0
+    if total and finished:
+        eta = elapsed / finished * max(total - finished, 0)
+    elif total:
+        eta = max(avg_per_host(cur.get("label", "")) * total - elapsed, 1)
+    else:
+        eta = None
+    return {"done": finished, "failed": len(failed), "total": total, "elapsed_min": round(elapsed),
+            "eta_min": None if eta is None else max(round(eta), 0 if finished >= total else 1),
+            "estimated": not finished}
+
+
+def tail(path, n=400):
+    try:
+        with open(path, errors="replace") as f:
+            lines = f.readlines()[-n:]
+    except OSError:
+        return ""
+    return ANSI.sub("", "".join(lines))
+
+
+
+def runs(limit=30):
+    out = []
+    try:
+        with open(os.path.join(BASE, "status", "runs.jsonl")) as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    out = out[-limit:][::-1]
+    for i, r in enumerate(out):
+        r["id"] = i
+    return out
+
+
+def run_log(i):
+    rs = runs()
+    if not 0 <= i < len(rs):
+        raise ValueError("Lauf nicht gefunden")
+    path = os.path.realpath(rs[i].get("log", ""))
+    if not path.startswith(os.path.realpath(LOG_DIR) + os.sep):
+        raise ValueError("Log nicht erlaubt")
+    return tail(path, 2000)
+
+
+PAGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webadmin.html")
+STATUS_JSON = os.path.join(BASE, "status", "status.json")
+PAUSE_FILE = os.path.join(BASE, "PAUSE")
+
+
+def read_status(refresh=False):
+    if refresh or not os.path.exists(STATUS_JSON):
+        subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "status.py")], capture_output=True, timeout=120)
+    try:
+        with open(STATUS_JSON) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def overview(refresh=False):
+    d = read_status(refresh)
+    d.setdefault("summary", {})["paused"] = os.path.exists(PAUSE_FILE)
+    counts = {}
+    for srv in d.get("servers", []):
+        counts[srv.get("mode")] = counts.get(srv.get("mode"), 0) + 1
+    d["counts"] = counts
+    d["window"] = "laut Zeitplan"
+    j = job_state()
+    j.pop("log", None)
+    d["job"] = j
+    return d
+
+
+def schedule_get(start=None, n=3):
+    first = datetime.datetime.strptime(start, "%Y-%m") if start else datetime.datetime.now().replace(day=1)
+    p = plan.load()
+    ov = overview()
+    names = {}
+    for srv in ov.get("servers", []):
+        names.setdefault(srv.get("mode"), []).append(srv.get("name"))
+    return {"plan": p, "events": plan.calendar_events(first, n, p), "web": setup.web_conf(),
+            "counts": ov.get("counts", {}), "names": names}
+
+
+def schedule_save(body):
+    p = plan.load()
+    if "waves" in body:
+        p["waves"] = body["waves"]
+    for ch in body.get("overrides", []):   # [{month, wave, value}]  value: "YYYY-MM-DDTHH:MM" | "skip" | null
+        m, w, v = ch.get("month"), str(ch.get("wave")), ch.get("value")
+        o = p["overrides"].setdefault(m, {})
+        if v:
+            o[w] = v
+        else:
+            o.pop(w, None)
+    plan.save(p)
+    subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "status.py")], capture_output=True)
+
+
+STOP_FILE = os.path.join(BASE, "STOP")
+SETTINGS_FILE = os.path.join(BASE, "settings.json")
+notifier = load("notify", "notify.py")
+livemod = load("live", "live.py")
+
+
+def request_stop():
+    if not current_run() and not job_state()["running"]:
+        raise RuntimeError("Es läuft gerade kein Patch.")
+    open(STOP_FILE, "a").close()
+
+
+def kill_run():
+    if not current_run() and not job_state()["running"]:
+        raise RuntimeError("Es läuft gerade kein Patch.")
+    r = subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "killrun.py")],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or "Abbruch fehlgeschlagen")
+
+
+def snapshots():
+    try:
+        with open(os.path.join(BASE, "status", "snapshots.json")) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {"generated": None, "guests": []}
+    d["retention_days"] = int(notifier.load().get("snapshot_retention_days") or 7)
+    return d
+
+
+def mask(url):
+    return url[:38] + "…" + url[-4:] if len(url) > 50 else url
+
+
+def settings_get():
+    s = notifier.load()
+    url = s.get("notify_webhook_url") or ""
+    return {"notify_url_set": bool(url), "notify_url_masked": mask(url), "notify_format": s.get("notify_format"),
+            "apprise_url": notifier.APPRISE_URL, "apprise_ready": bool(s.get("apprise_password")),
+            "notify_on": s.get("notify_on"), "snapshot_retention_days": int(s.get("snapshot_retention_days") or 7),
+            "update_repo": s.get("update_repo") or "", "update_ref": s.get("update_ref") or "latest",
+            "update_token_set": bool(s.get("update_token"))}
+
+
+def settings_save(b):
+    s = notifier.load()
+    if "notify_webhook_url" in b:                      # leer = Benachrichtigung aus
+        url = str(b["notify_webhook_url"] or "").strip()
+        if url and not re.fullmatch(r"https?://[^\s'\"]+", url):
+            raise ValueError("Webhook-URL ungültig (muss mit https:// beginnen).")
+        s["notify_webhook_url"] = url
+    if "notify_format" in b:
+        if b["notify_format"] not in ("apprise", "discord", "text", "json"):
+            raise ValueError("Format ungültig")
+        s["notify_format"] = b["notify_format"]
+    if "notify_on" in b:
+        if b["notify_on"] not in ("error", "always", "never"):
+            raise ValueError("Auswahl ungültig")
+        s["notify_on"] = b["notify_on"]
+    if "snapshot_retention_days" in b:
+        d = int(b["snapshot_retention_days"])
+        if not 1 <= d <= 90:
+            raise ValueError("Aufbewahrung: 1 bis 90 Tage")
+        s["snapshot_retention_days"] = d
+    if "update_repo" in b:
+        repo = str(b["update_repo"] or "").strip()
+        repo = re.sub(r"^https?://github\.com/", "", repo).strip("/").removesuffix(".git")
+        if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            raise ValueError("Repository im Format besitzer/name oder https://github.com/besitzer/name")
+        s["update_repo"] = repo
+    if "update_ref" in b:
+        ref = str(b["update_ref"] or "latest").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_./-]+", ref):
+            raise ValueError("Branch/Tag ungültig")
+        s["update_ref"] = ref
+    if b.get("update_token") is not None and b.get("update_token") != "":
+        s["update_token"] = "" if b["update_token"] == "-" else str(b["update_token"]).strip()
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(s, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def notify_test(b):
+    s = notifier.load()
+    if b.get("notify_webhook_url"):                    # noch ungespeicherte URL testen
+        s["notify_webhook_url"] = str(b["notify_webhook_url"]).strip()
+    for k in ("notify_format",):
+        if b.get(k):
+            s[k] = b[k]
+    notifier.send("Testnachricht", "Die Benachrichtigung vom Patch-Panel funktioniert. ✔", s)
+
+
+APPRISE_BASE = notifier.APPRISE_URL.split("/notify/")[0]
+APPRISE_KEY = notifier.APPRISE_URL.rsplit("/", 1)[1]
+
+
+def _apprise(path, payload=None):
+    import urllib.request
+    import urllib.error
+    pw = notifier.load().get("apprise_password") or ""
+    req = urllib.request.Request(APPRISE_BASE + path, method="POST",
+                                 data=json.dumps(payload or {}).encode(),
+                                 headers={"Content-Type": "application/json", "Accept": "text/plain",
+                                          "Authorization": "Basic " + base64.b64encode(f"admin:{pw}".encode()).decode()})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+    except OSError as e:
+        raise RuntimeError(f"Apprise nicht erreichbar ({APPRISE_BASE}): {e}") from e
+
+
+def apprise_targets():
+    urls = _apprise_urls()
+    mail = next((u for u in urls if u.startswith(("mailto://", "mailtos://"))), "")
+    pq = urllib.parse.parse_qs(urllib.parse.urlsplit(mail).query) if mail else {}
+    return {"targets": [("E-Mail an " + pq.get("to", ["?"])[0]) if u.startswith(("mailto://", "mailtos://"))
+                        else u.split("://")[0] + "://" + u.split("://", 1)[1][:6] + "…" for u in urls],
+            "ok": True, "email": {"account": re.sub(r"^.*<|>$", "", pq.get("from", [""])[0]), "user": pq.get("user", [""])[0], "to": pq.get("to", [""])[0],
+                                  "smtp": pq.get("smtp", [""])[0], "port": urllib.parse.urlsplit(mail).port or ""} if mail else None}
+
+
+def apprise_targets_save(b):
+    urls = [u.strip() for u in re.split(r"[\s,]+", str(b.get("urls") or "")) if u.strip()]
+    try:   # E-Mail-Ziel (eigener Bereich im Panel) beim Speichern der übrigen Ziele behalten
+        urls += [u for u in _apprise_urls() if u.startswith(("mailto://", "mailtos://"))
+                 and not any(x.startswith(("mailto://", "mailtos://")) for x in urls)]
+    except RuntimeError:
+        pass
+    for u in urls:
+        if not re.fullmatch(r"[a-z][a-z0-9+]*://\S+", u):
+            raise ValueError(f"Keine gültige Apprise-URL: {u[:40]}")
+    if not urls:
+        code, txt = _apprise(f"/del/{APPRISE_KEY}")
+        if code not in (200, 204, 404):
+            raise RuntimeError(f"Apprise: HTTP {code} {txt[:200]}")
+        return
+    code, txt = _apprise(f"/add/{APPRISE_KEY}", {"urls": " ".join(urls)})
+    if code != 200:
+        raise RuntimeError(f"Apprise hat die Ziele abgelehnt (HTTP {code}): {txt[:300]}")
+
+
+def _apprise_urls():
+    code, txt = _apprise(f"/get/{APPRISE_KEY}")
+    if code in (204, 404):
+        return []
+    if code != 200:
+        raise RuntimeError(f"Apprise antwortet mit HTTP {code}")
+    return [x.strip() for x in re.split(r"[\s,]+", txt) if "://" in x and not x.lstrip().startswith("#")]
+
+
+EMAIL_RE = r"[^@\s<>,;'\"]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+
+
+def email_save(b):
+    """E-Mail-Ziel (mailtos://…) in Apprise anlegen/ersetzen; leeres Konto = E-Mail entfernen."""
+    q = urllib.parse.quote
+    acc = str(b.get("account") or "").strip()
+    others = [u for u in _apprise_urls() if not u.startswith(("mailto://", "mailtos://"))]
+    if not acc:
+        urls = others
+    else:
+        if not re.fullmatch(EMAIL_RE, acc):
+            raise ValueError("Absender muss eine E-Mail-Adresse sein.")
+        user = str(b.get("user") or "").strip() or acc
+        if re.search(r"\s", user):
+            raise ValueError("Benutzername ungültig")
+        to = [t.strip() for t in re.split(r"[,;\s]+", str(b.get("to") or acc)) if t.strip()]
+        for t in to:
+            if not re.fullmatch(EMAIL_RE, t):
+                raise ValueError(f"Ungültige Empfänger-Adresse: {t}")
+        pw = str(b.get("password") or "")
+        if not pw and b.get("keep_password"):
+            old = next((u for u in _apprise_urls() if u.startswith(("mailto://", "mailtos://"))), "")
+            pw = urllib.parse.parse_qs(urllib.parse.urlsplit(old).query).get("pass", [""])[0]
+        if not pw:
+            raise ValueError("SMTP-Passwort fehlt.")
+        smtp = str(b.get("smtp") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z0-9-]+", smtp):
+            raise ValueError("SMTP-Server fehlt oder ungültig (z. B. smtp.gmail.com)")
+        port = str(b.get("port") or "").strip()
+        if port and not port.isdigit():
+            raise ValueError("Port ungültig")
+        domain = acc.split("@", 1)[1]
+        url = (f"mailtos://{domain}" + (f":{port}" if port else "") + "/?"
+               + f"user={q(user, safe='')}&pass={q(pw, safe='')}&from={q('Patch-Management<' + acc + '>', safe='')}"
+               + f"&to={q(','.join(to), safe='@')}" + (f"&smtp={smtp}" if smtp else "")
+               + ("&mode=ssl" if port == "465" else ""))
+        urls = others + [url]
+    if urls:
+        code, txt = _apprise(f"/add/{APPRISE_KEY}", {"urls": " ".join(urls)})
+    else:
+        code, txt = _apprise(f"/del/{APPRISE_KEY}")
+    if code not in (200, 204):
+        raise RuntimeError(f"Apprise hat die E-Mail-Einstellung abgelehnt (HTTP {code}): {txt[:300]}")
+
+
+def change_password(b):
+    new = str(b.get("new") or "")
+    if len(new) < 10:
+        raise ValueError("Das neue Passwort braucht mindestens 10 Zeichen.")
+    if new != b.get("repeat"):
+        raise ValueError("Die beiden Passwörter stimmen nicht überein.")
+    if not re.fullmatch(r"[A-Za-z0-9!#%+,\-./:=?@^_~]+", new):
+        raise ValueError("Erlaubt sind Buchstaben, Ziffern und !#%+,-./:=?@^_~")
+    with open(ENV_FILE) as f:
+        lines = [x for x in f.read().splitlines() if not x.startswith(("WEB_PASSWORD=", "SEMAPHORE_ADMIN_PASSWORD="))]
+    lines.append("WEB_PASSWORD=" + new)
+    tmp = ENV_FILE + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, ENV_FILE)
+
+
+def set_pause(on):
+    if on:
+        open(PAUSE_FILE, "a").close()
+    elif os.path.exists(PAUSE_FILE):
+        os.remove(PAUSE_FILE)
+
+
+
+# ---------------------------------------------------------------- Optionen je Server
+PKG_RE = re.compile(r"[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def hostopts_load():
+    try:
+        with open(HOSTOPTS) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def hostopts_save(b):
+    name = str(b.get("name") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise ValueError("ungültiger Servername")
+    hold = [x.strip().lower() for x in (b.get("hold") or []) if str(x).strip()]
+    for x in hold:
+        if not PKG_RE.fullmatch(x):
+            raise ValueError(f"ungültiger Paketname: {x}")
+    skip = []
+    for x in (b.get("skip") or []):
+        x = str(x).strip().replace(" ", "")
+        if not x:
+            continue
+        parts = x.split("..")
+        if len(parts) > 2 or not all(DATE_RE.fullmatch(p) for p in parts):
+            raise ValueError(f"Datum ungültig: {x} (JJJJ-MM-TT oder JJJJ-MM-TT..JJJJ-MM-TT)")
+        for p in parts:
+            datetime.date.fromisoformat(p)
+        if len(parts) == 2 and parts[0] > parts[1]:
+            raise ValueError(f"Zeitraum verkehrt herum: {x}")
+        skip.append(x)
+    d = hostopts_load()
+    if hold or skip:
+        d[name] = {"hold": sorted(set(hold)), "skip": sorted(set(skip))}
+    else:
+        d.pop(name, None)
+    tmp = HOSTOPTS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, HOSTOPTS)
+
+
+# ---------------------------------------------------------------- Statistik
+STEP_NAMES = {"apt_update": "Paketquellen", "snapshot": "Snapshot", "install": "Installation",
+              "docker": "Docker", "reboot_check": "Neustart + Prüfung"}
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def stats(months=6):
+    months = max(1, min(int(months), 24))
+    today = datetime.date.today()
+    keys = []
+    y, m = today.year, today.month
+    for _ in range(months):
+        keys.append(f"{y:04d}-{m:02d}")
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    keys.reverse()
+    per_month = {k: {"month": k, "runs": 0, "runs_error": 0, "updates": 0, "errors": 0, "packages": 0,
+                     "reboots": 0, "minutes": 0.0} for k in keys}
+    hosts = {}
+    hist = []
+    try:
+        with open(os.path.join(BASE, "status", "history.jsonl")) as f:
+            for line in f:
+                try:
+                    hist.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    for h in hist:
+        k = str(h.get("time", ""))[:7]
+        if k not in per_month:
+            continue
+        pm = per_month[k]
+        st = h.get("status")
+        e = hosts.setdefault(h.get("host", "?"), {"host": h.get("host", "?"), "updates": 0, "errors": 0, "skipped": 0,
+                                                  "packages": 0, "durations": [], "steps": {}, "last_error": None, "last": None})
+        e["last"] = max(e["last"] or "", h.get("time") or "")
+        if st == "skipped":
+            e["skipped"] += 1
+            continue
+        if st == "error":
+            pm["errors"] += 1
+            e["errors"] += 1
+            e["last_error"] = h.get("time")
+            continue
+        pm["updates"] += 1
+        e["updates"] += 1
+        pkg = int(_num(h.get("packages")) or 0)
+        pm["packages"] += pkg
+        e["packages"] += pkg
+        if h.get("reboot") == "done":
+            pm["reboots"] += 1
+        d = _num(h.get("duration"))
+        if d is not None:
+            e["durations"].append(d)
+        for sk, sv in (h.get("steps") or {}).items():
+            v = _num(sv)
+            if v is not None and sk in STEP_NAMES:
+                e["steps"].setdefault(sk, []).append(v)
+    for r in runs(200):
+        k = str(r.get("start", ""))[:7]
+        if k in per_month and not r.get("check"):
+            per_month[k]["runs"] += 1
+            if r.get("result") == "error":
+                per_month[k]["runs_error"] += 1
+            try:
+                per_month[k]["minutes"] += (datetime.datetime.fromisoformat(r["end"])
+                                            - datetime.datetime.fromisoformat(r["start"])).total_seconds() / 60
+            except (KeyError, ValueError, TypeError):
+                pass
+    out_hosts = []
+    for e in hosts.values():
+        n = e["updates"] + e["errors"]
+        ds = e.pop("durations")
+        steps = {k: round(sum(v) / len(v)) for k, v in e.pop("steps").items() if v}
+        e.update(error_rate=round(100 * e["errors"] / n) if n else 0,
+                 avg_min=round(sum(ds) / len(ds) / 60, 1) if ds else None,
+                 max_min=round(max(ds) / 60, 1) if ds else None, steps=steps,
+                 slowest=STEP_NAMES[max(steps, key=steps.get)] if steps else None)
+        out_hosts.append(e)
+    out_hosts.sort(key=lambda x: (-(x["avg_min"] or 0), x["host"]))
+    for pm in per_month.values():
+        pm["minutes"] = round(pm["minutes"])
+    tot = {k: sum(pm[k] for pm in per_month.values()) for k in ("runs", "runs_error", "updates", "errors", "packages", "reboots")}
+    n = tot["updates"] + tot["errors"]
+    tot["error_rate"] = round(100 * tot["errors"] / n) if n else 0
+    return {"months": list(per_month.values()), "hosts": out_hosts, "total": tot, "step_names": STEP_NAMES,
+            "has_history": bool(hist)}
+
+
+# ---------------------------------------------------------------- System aktualisieren
+GH_CACHE = {"t": 0, "key": None, "data": None}
+
+
+def _gh_latest(repo, ref, token):
+    """Neueste Version auf GitHub (Release-Tag bzw. ansible/VERSION im Branch), 1 Stunde zwischengespeichert."""
+    key = (repo, ref)
+    if GH_CACHE["key"] == key and time.time() - GH_CACHE["t"] < 3600:
+        return GH_CACHE["data"]
+    import urllib.request
+    hdr = {"User-Agent": "ansible-patch-selfupdate", "Accept": "application/vnd.github+json"}
+    if token:
+        hdr["Authorization"] = "Bearer " + token
+    data = {"ok": False}
+    try:
+        if ref == "latest":
+            try:
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"https://api.github.com/repos/{repo}/releases/latest", headers=hdr), timeout=10) as r:
+                    j = json.load(r)
+                data = {"ok": True, "version": j.get("tag_name", "").lstrip("v"), "tag": j.get("tag_name"),
+                        "notes": (j.get("body") or "")[:3000], "url": j.get("html_url"), "date": j.get("published_at")}
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                ref = ""
+        if not data["ok"]:
+            q = f"?ref={ref}" if ref else ""
+            hdr2 = dict(hdr, Accept="application/vnd.github.raw")
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"https://api.github.com/repos/{repo}/contents/ansible/VERSION{q}", headers=hdr2), timeout=10) as r:
+                v = r.read().decode().strip()
+            data = {"ok": True, "version": v, "tag": ref or "Standard-Branch", "notes": "", "url": f"https://github.com/{repo}"}
+    except Exception as e:  # noqa: BLE001
+        data = {"ok": False, "error": f"GitHub nicht erreichbar oder Repository privat/falsch: {e}"}
+    GH_CACHE.update(t=time.time(), key=key, data=data)
+    return data
+
+
+def _vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3]) or (0,)
+
+
+def selfupdate_info(check=False):
+    s = notifier.load()
+    try:
+        cur = open(os.path.join(BASE, "VERSION")).read().strip()
+    except OSError:
+        cur = "unbekannt"
+    try:
+        last = json.load(open(os.path.join(BASE, "status", "selfupdate.json")))
+    except (OSError, ValueError):
+        last = None
+    backups = []
+    try:
+        for f in sorted(os.listdir(BACKUP_DIR), reverse=True):
+            if re.fullmatch(r"code-\d{8}-\d{6}\.tgz", f):
+                st = os.stat(os.path.join(BACKUP_DIR, f))
+                backups.append({"file": f, "size": st.st_size,
+                                "time": datetime.datetime.fromtimestamp(st.st_mtime).isoformat(timespec="minutes")})
+    except OSError:
+        pass
+    d = {"version": cur, "repo": s.get("update_repo") or "", "ref": s.get("update_ref") or "latest",
+         "last": last, "backups": backups[:5], "latest": None}
+    if check:
+        GH_CACHE["t"] = 0
+    if d["repo"]:
+        lt = _gh_latest(d["repo"], d["ref"], s.get("update_token") or "")
+        if lt.get("ok"):
+            lt["newer"] = _vtuple(lt.get("version")) > _vtuple(cur)
+        d["latest"] = lt
+    return d
+
+
+MAX_UPLOAD = 50 * 1024 * 1024
+
+
+def save_upload(name, rfile, length):
+    name = os.path.basename(name or "")
+    if not re.fullmatch(r"[A-Za-z0-9_. ()-]+\.(sh|tgz|tar\.gz|zip)", name):
+        raise ValueError("Erlaubt: install-ansible-proxmox.sh, .tar.gz oder .zip")
+    if not 0 < length <= MAX_UPLOAD:
+        raise ValueError("Datei zu groß (max. 50 MB) oder leer.")
+    os.makedirs(UPLOAD_DIR, mode=0o700, exist_ok=True)
+    for old in os.listdir(UPLOAD_DIR):          # nur die letzte Datei behalten
+        os.remove(os.path.join(UPLOAD_DIR, old))
+    name = name.replace(" ", "_")
+    path = os.path.join(UPLOAD_DIR, name)
+    left = length
+    with open(path, "wb") as f:
+        while left:
+            chunk = rfile.read(min(65536, left))
+            if not chunk:
+                raise ValueError("Upload abgebrochen")
+            f.write(chunk)
+            left -= len(chunk)
+    return name
+
+
+# ---------------------------------------------------------------- Nur-Lesen-Zugang
+def viewer_password():
+    try:
+        with open(ENV_FILE) as f:
+            for line in f:
+                if line.startswith("VIEW_PASSWORD="):
+                    return line.split("=", 1)[1].strip() or None
+    except OSError:
+        pass
+    return None
+
+
+def set_viewer(b):
+    new = str(b.get("password") or "")
+    if not b.get("remove"):
+        if len(new) < 8:
+            raise ValueError("Das Passwort braucht mindestens 8 Zeichen.")
+        if not re.fullmatch(r"[A-Za-z0-9!#%+,\-./:=?@^_~]+", new):
+            raise ValueError("Erlaubt sind Buchstaben, Ziffern und !#%+,-./:=?@^_~")
+        if new == admin_password():
+            raise ValueError("Bitte ein anderes Passwort als das Admin-Passwort wählen.")
+    with open(ENV_FILE) as f:
+        lines = [x for x in f.read().splitlines() if not x.startswith("VIEW_PASSWORD=")]
+    if not b.get("remove"):
+        lines.append("VIEW_PASSWORD=" + new)
+    tmp = ENV_FILE + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, ENV_FILE)
+
+
+# nur für Admin (Nur-Lesen-Benutzer "ansicht" bekommt 403)
+ADMIN_ONLY_GET = ("/api/settings", "/api/apprise", "/api/selfupdate")
+
+
+class H(BaseHTTPRequestHandler):
+    role = None
+
+    def auth(self, admin=False):
+        pw, vpw = admin_password(), viewer_password()
+        hdr = self.headers.get("Authorization", "")
+        if hdr.startswith("Basic "):
+            try:
+                u, p = base64.b64decode(hdr[6:]).decode().split(":", 1)
+                if pw and u == "admin" and hmac.compare_digest(p, pw):
+                    self.role = "admin"
+                    return True
+                if vpw and u == "ansicht" and hmac.compare_digest(p, vpw):
+                    self.role = "viewer"
+                    if admin:
+                        self.send(403, json.dumps({"error": "Nur-Lesen-Zugang: keine Änderungen erlaubt."}, ensure_ascii=False))
+                        return False
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Patch-Plan"')
+        self.end_headers()
+        return False
+
+    def send(self, code, body, ctype="application/json"):
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        path, refresh = url.path, "refresh=1" in url.query
+        if not self.auth(admin=path in ADMIN_ONLY_GET):
+            return
+        try:
+            if path in ("/", "/index.html"):
+                with open(PAGE_FILE, encoding="utf-8") as f:
+                    return self.send(200, f.read(), "text/html")
+            if path == "/api/servers":
+                with LOCK:
+                    return self.send(200, json.dumps(collect(refresh), ensure_ascii=False))
+            if path == "/api/overview":
+                return self.send(200, json.dumps(overview(refresh), ensure_ascii=False))
+            if path == "/api/schedule":
+                q = urllib.parse.parse_qs(url.query)
+                return self.send(200, json.dumps(schedule_get(q.get("from", [None])[0], int(q.get("n", ["3"])[0])),
+                                                 ensure_ascii=False))
+            if path == "/api/job":
+                return self.send(200, json.dumps(job_state(), ensure_ascii=False))
+            if path == "/api/snapshots":
+                return self.send(200, json.dumps(snapshots(), ensure_ascii=False))
+            if path == "/api/settings":
+                return self.send(200, json.dumps(settings_get(), ensure_ascii=False))
+            if path == "/api/apprise":
+                try:
+                    return self.send(200, json.dumps(apprise_targets(), ensure_ascii=False))
+                except RuntimeError as e:
+                    return self.send(200, json.dumps({"ok": False, "error": str(e), "targets": []}, ensure_ascii=False))
+            if path == "/api/live":
+                q = urllib.parse.parse_qs(url.query)
+                h = q.get("host", [""])[0]
+                if not h:
+                    cur = current_run() or {}
+                    return self.send(200, json.dumps({"name": cur.get("host") or "", "server": None, "web": None,
+                                                      "urls": livemod.load_urls()}, ensure_ascii=False))
+                d = livemod.live(h)
+                d["urls"] = livemod.load_urls()
+                return self.send(200, json.dumps(d, ensure_ascii=False))
+            if path == "/api/whoami":
+                return self.send(200, json.dumps({"role": self.role, "viewer_set": bool(viewer_password())}))
+            if path == "/api/stats":
+                q = urllib.parse.parse_qs(url.query)
+                return self.send(200, json.dumps(stats(q.get("months", ["6"])[0]), ensure_ascii=False))
+            if path == "/api/selfupdate":
+                return self.send(200, json.dumps(selfupdate_info("check=1" in url.query), ensure_ascii=False))
+            if path == "/api/runs":
+                return self.send(200, json.dumps(runs(), ensure_ascii=False))
+            if path.startswith("/api/runlog/"):
+                try:
+                    return self.send(200, run_log(int(path.rsplit("/", 1)[1])), "text/plain")
+                except ValueError as e:
+                    return self.send(404, json.dumps({"error": str(e)}, ensure_ascii=False))
+            self.send(404, '{"error":"not found"}')
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except BaseException as e:  # noqa: BLE001  (auch sys.exit aus setup-servers)
+            try:
+                self.send(500, json.dumps({"error": str(e) or type(e).__name__}, ensure_ascii=False))
+            except OSError:
+                pass
+
+    def do_POST(self):
+        if not self.auth(admin=True):
+            return
+        if self.path.startswith("/api/upload"):
+            try:
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                name = save_upload(q.get("name", [""])[0], self.rfile, int(self.headers.get("Content-Length", 0)))
+                return self.send(200, json.dumps({"ok": True, "file": name}))
+            except (ValueError, OSError) as e:
+                self.close_connection = True
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
+        if self.path == "/api/schedule":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                with LOCK:
+                    schedule_save(json.loads(self.rfile.read(n) or b"{}"))
+                return self.send(200, '{"ok":true}')
+            except (ValueError, KeyError, TypeError) as e:
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
+        posts = {"/api/stop": lambda b: request_stop(), "/api/kill": lambda b: kill_run(), "/api/settings": settings_save,
+                 "/api/notify-test": notify_test, "/api/password": change_password, "/api/apprise": apprise_targets_save, "/api/email": email_save,
+                 "/api/weburl": lambda b: livemod.save_url(b.get("host"), b.get("url")),
+                 "/api/hostopts": hostopts_save, "/api/viewer": set_viewer}
+        if self.path in posts:
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if self.path in ("/api/settings", "/api/password", "/api/viewer"):
+                    with SLOCK:
+                        posts[self.path](body)
+                else:
+                    posts[self.path](body)
+                return self.send(200, '{"ok":true}')
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as e:  # noqa: BLE001
+                return self.send(400, json.dumps({"error": str(e) or type(e).__name__}, ensure_ascii=False))
+        if self.path == "/api/pause":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                set_pause(bool(json.loads(self.rfile.read(n) or b"{}").get("on")))
+                return self.send(200, '{"ok":true}')
+            except (OSError, ValueError) as e:
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
+        if self.path == "/api/run":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                with LOCK:
+                    start_job(json.loads(self.rfile.read(n) or b"{}"))
+                return self.send(200, '{"ok":true}')
+            except (ValueError, RuntimeError) as e:
+                return self.send(409, json.dumps({"error": str(e)}, ensure_ascii=False))
+        if self.path != "/api/servers":
+            return self.send(404, '{"error":"not found"}')
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            with LOCK:
+                save(body.get("changes", []))
+            self.send(200, '{"ok":true}')
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except BaseException as e:  # noqa: BLE001
+            try:
+                self.send(400, json.dumps({"error": str(e) or type(e).__name__}, ensure_ascii=False))
+            except OSError:
+                pass
+
+    def log_message(self, fmt, *args):  # Format wird von fail2ban (Filter ansible-patch-web) ausgewertet
+        sys.stderr.write(f"webadmin: {self.client_address[0]} " + (fmt % args) + "\n")
+
+
+if __name__ == "__main__":
+    print(f"Patch-Plan Weboberfläche auf Port {PORT}")
+    threading.Thread(target=warm, daemon=True).start()
+    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

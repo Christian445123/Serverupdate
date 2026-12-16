@@ -1,0 +1,34 @@
+---
+# =====================================================================
+#  Einen Server neu starten (z. B. bei "Neustart offen")
+#  Aufruf:  ansible-playbook playbooks/reboot.yml -e target=web01
+#  Proxmox-Hosts werden hier NICHT neu gestartet (dafür Welle 4).
+# =====================================================================
+- name: Server neu starten
+  hosts: "{{ target }}:!pve_nodes"
+  gather_facts: false
+  become: "{{ guest_become | default(false) }}"
+  tasks:
+    - name: Neustart
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ reboot_timeout | default(900) }}"
+        msg: "Neustart über das Patch-Panel"
+
+    - name: Gesundheitsprüfung
+      ansible.builtin.include_tasks: ../tasks/health_check.yml
+
+    - name: Status "Neustart offen" zurücksetzen
+      ansible.builtin.shell: |
+        f="{{ playbook_dir }}/../status/hosts/{{ inventory_hostname }}.json"
+        [ -f "$f" ] || exit 0
+        python3 - "$f" <<'PY'
+        import json, sys
+        p = sys.argv[1]; d = json.load(open(p))
+        if d.get("reboot") == "pending":
+            d["reboot"] = "done"
+            json.dump(d, open(p, "w"), indent=2)
+        PY
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when: not ansible_check_mode

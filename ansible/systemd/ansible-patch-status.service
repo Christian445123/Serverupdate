@@ -1,0 +1,7 @@
+[Unit]
+OnFailure=ansible-patch-failure@%n.service
+Description=Proxmox Patch-Management: status.json für Dashboard aktualisieren
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/ansible-patch/scripts/status.py

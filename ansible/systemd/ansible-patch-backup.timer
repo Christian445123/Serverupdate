@@ -1,0 +1,8 @@
+[Unit]
+Description=Einstellungen sichern: jeden Sonntag 02:00
+
+[Timer]
+OnCalendar=Sun *-*-* 02:00:00
+
+[Install]
+WantedBy=timers.target
