@@ -296,9 +296,11 @@ def setup(args):
                 g = {"vmid": s["vmid"], "type": s["type"], "node": s["node"], "os": s.get("os", "linux")}
                 if win:
                     print("      Richte OpenSSH über den Guest-Agent ein (kann beim ersten Mal einige Minuten dauern) ...")
-                if disc.push_key(pve_for.get(s["node"], first), g, pubkey, conf["INSTALL_SSHD_LXC"] == "1", user) and ssh_ok(user, ip, sudo=True, win=win):
+                pushed = disc.push_key(pve_for.get(s["node"], first), g, pubkey, conf["INSTALL_SSHD_LXC"] == "1", user)
+                if pushed and disc.sync_hostkey(disc.load_hostkeys(), pve_for.get(s["node"], first), g, ip) == "changed":
+                    print("      !! Der SSH-Schlüssel des Servers hat sich geändert. Im Panel unter Schwachstellen prüfen.")
+                if pushed and ssh_ok(user, ip, sudo=True, win=win):
                     print("      SSH-Key über Proxmox eingetragen.")
-                    subprocess.run(f"ssh-keygen -R {ip} >/dev/null 2>&1; ssh-keyscan -T 5 -H {ip} >> /root/.ssh/known_hosts 2>/dev/null", shell=True)
                 elif setup_access(user, ip, win=win):
                     pass
                 else:

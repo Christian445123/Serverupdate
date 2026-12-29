@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.1 – 2026-12-29
+
+- **Fix: Server nicht mehr prüfbar wegen SSH-Schlüssel:** Bisher wurde der gespeicherte Schlüssel gelöscht, bevor ein neuer gelesen war. Antwortete der Server kurz nicht, fehlte der Schlüssel danach. Jetzt bleibt der alte, bis ein neuer da ist, und fehlende Schlüssel werden von selbst eingetragen
+- **Geänderter SSH-Schlüssel:** wird nur noch übernommen, wenn der Gast ihn über seinen Proxmox-Host bestätigt. Sonst zeigt das Panel unter Schwachstellen den alten und den neuen Fingerabdruck, und du entscheidest. Antwortet unter der Adresse ein anderes Gerät, warnt das Panel
+- **Nur diesen Server neu prüfen:** eigener Knopf bei fehlgeschlagener Prüfung (`patchweek --vulns-only NAME`)
+- **Gesperrte Paketquellen** stehen jetzt im Klartext beim Server. Fehlt nur das Abo für die Proxmox-Enterprise-Quelle, werden die übrigen Updates trotzdem installiert
+- `known_hosts` wird beim Update aufgeräumt. Neuere SSH-Versionen hatten dort bei jedem Lauf Kommentarzeilen angehängt
+
 ## 1.9.0 – 2026-12-29
 
 - **Meldungen nur noch per Push und E-Mail:** Apprise, Bark, Discord und andere Webhooks sind entfernt. Der Apprise-Container wird beim Update gelöscht, das eingerichtete E-Mail-Konto vorher übernommen

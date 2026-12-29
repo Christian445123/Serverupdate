@@ -9,6 +9,9 @@ import signal
 import subprocess
 
 
+SOURCE_ERRORS = []
+
+
 def sh(cmd, timeout=600):
     # eigene Prozessgruppe: hängt apt, werden auch seine Unterprozesse beendet (sonst wartet die Prüfung stundenlang)
     p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -35,7 +38,11 @@ def os_release():
 
 
 def apt():
-    sh("apt-get update -qq", timeout=300)
+    rc, out = sh("apt-get update -qq 2>&1", timeout=300)
+    del SOURCE_ERRORS[:]
+    if rc == 124:
+        SOURCE_ERRORS.append("Zeitüberschreitung")
+    SOURCE_ERRORS.extend(x.strip()[:300] for x in out.splitlines() if re.match(r"[EW]: ?(Failed to fetch|The repository)", x))
     _, out = sh("apt list --upgradable 2>/dev/null")
     pkgs = []
     for line in out.splitlines():
@@ -122,7 +129,7 @@ def main():
     reboot = os.path.exists("/var/run/reboot-required")
     print(json.dumps({"os_id": osr.get("ID", ""), "version_id": osr.get("VERSION_ID", ""),
                       "codename": osr.get("VERSION_CODENAME", ""), "pretty": osr.get("PRETTY_NAME", ""),
-                      "manager": mgr, "packages": pkgs, "advisories": adv, "reboot_required": reboot, "health": health()}))
+                      "manager": mgr, "packages": pkgs, "advisories": adv, "reboot_required": reboot, "source_errors": SOURCE_ERRORS[:20], "health": health()}))
 
 
 if __name__ == "__main__":

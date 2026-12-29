@@ -522,12 +522,30 @@ def load_settings():
         return {}
 
 
+def source_errors(lines):
+    """Paketquellen, die der Server nicht lesen konnte -> verständliche Sätze"""
+    out = {}
+    for x in lines or []:
+        m = re.search(r"https?://([^/\s]+)(\S*)", x)
+        if not m or (m.group(1) in out and not re.search(r"\b(401|403|404)\b", x)):
+            continue
+        host = m.group(1)
+        if host == "enterprise.proxmox.com" and re.search(r"\b401\b", x):
+            out[host] = "Die Proxmox-Enterprise-Quelle verlangt ein Abo. Ohne Abo auf die Quelle „no-subscription“ umstellen, sonst fehlen die Proxmox-Updates."
+        else:
+            code = re.search(r"\b(401|403|404)\b", x)
+            why = {"401": "verlangt eine Anmeldung", "403": "verweigert den Zugriff", "404": "gibt es dort nicht mehr"}.get(code.group(1) if code else "", "ist gerade nicht lesbar")
+            out[host] = f"Die Paketquelle {host} {why}. Updates von dort fehlen in dieser Liste."
+    return list(out.values())
+
+
 def error_de(e):
     """Technische Fehlermeldung (meist von SSH) -> verständlicher Satz"""
     if not e:
         return e
     for rx, t in ((r"permission denied|authentication fail", "Der Server lehnt die SSH-Anmeldung ab. SSH-Key prüfen."),
-                  (r"host key verification|identification has changed", "Der SSH-Schlüssel des Servers hat sich geändert oder ist unbekannt."),
+                  (r"identification has changed", "Der SSH-Schlüssel des Servers hat sich geändert."),
+                  (r"host key verification", "Der SSH-Schlüssel des Servers ist unbekannt oder hat sich geändert."),
                   (r"refused", "Der Server nimmt keine SSH-Verbindung an."), (r"timed? ?out|timeout|expected time frame", "Der Server antwortet nicht."),
                   (r"no route|unreachable!|network is unreachable|nicht erreichbar", "Der Server ist nicht erreichbar."),
                   (r"could not resolve|name or service", "Der Servername lässt sich nicht auflösen."),
@@ -666,7 +684,7 @@ def evaluate(args):
     for p in pend:
         h = {"name": p.get("host"), "ip": p.get("ip"), "os": p.get("os"), "pretty": p.get("pretty") or "",
              "proxmox": bool(p.get("proxmox")), "time": p.get("time"), "reboot_required": p.get("reboot_required"),
-             "error": error_de(p.get("error")), "error_raw": p.get("error"), "last_ok": p.get("last_ok"), "health": p.get("health"), "updates": []}
+             "error": error_de(p.get("error")), "error_raw": p.get("error"), "last_ok": p.get("last_ok"), "sources": source_errors(p.get("source_errors")), "health": p.get("health"), "updates": []}
         eco = osv_ecosystem(p)
         if p.get("manager") == "apt":
             for pk in p.get("packages", []):

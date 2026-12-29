@@ -91,10 +91,24 @@
 
         # ---------------- Debian / Ubuntu ----------------
         - name: "[Debian] Paketquellen aktualisieren"
-          ansible.builtin.apt:
-            update_cache: true
-            cache_valid_time: 0
+          ansible.builtin.command: apt-get update -q
+          environment: {LC_ALL: C}
+          register: _src
+          changed_when: false
+          check_mode: false
+          vars:
+            _src_bad: "{{ (_src.stdout_lines | default([]) + _src.stderr_lines | default([])) | select('match', '[EW]: ?(Failed to fetch|The repository)') | list }}"
+          # Fehlt nur das Abo für die Proxmox-Enterprise-Quelle, werden die übrigen Updates trotzdem installiert.
+          failed_when: _src_bad | reject('search', 'enterprise\\.proxmox\\.com') | list | length > 0 or (_src.rc | default(1) != 0 and _src_bad | length == 0)
+          until: _src is not failed
+          retries: 4
+          delay: 10
           when: ansible_facts.os_family == 'Debian'
+
+        - name: "[Debian] Hinweis: Proxmox-Enterprise-Quelle ohne Abo"
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }}: Die Proxmox-Enterprise-Quelle ist nicht lesbar (meist fehlt das Abo), Updates von dort fehlen. Ohne Abo auf „no-subscription“ umstellen."
+          when: (_src.stdout | default('') ~ _src.stderr | default('')) is search('[EW]. ?Failed to fetch \\S*enterprise\\.proxmox\\.com')
 
         - name: "[Debian] Paket-Sperren anwenden (apt-mark hold, aus dem Panel)"
           ansible.builtin.shell: |
@@ -251,7 +265,7 @@
               {{ inventory_hostname }}: {{ 'hängt auch beim zweiten Versuch (Limit ' ~ ((patch_retry_timeout | default(600)) | int // 60) ~ ' Min.) – abgebrochen'
                  if (_hang | bool) else 'Update fehlgeschlagen' }}
               ({{ ansible_failed_task.name | default('?') }}):
-              {{ ansible_failed_result.msg | default('') | truncate(300) }}
+              {{ (ansible_failed_result.stderr | default('', true) | trim or ansible_failed_result.msg | default('')) | truncate(300) }}
 
     - name: Hinweis – Neustart ausstehend, aber nicht erlaubt
       ansible.builtin.debug:

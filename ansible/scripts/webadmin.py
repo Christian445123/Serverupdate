@@ -206,6 +206,11 @@ def build_args(b):
         return ["--discover"], "Server-Erkennung"
     if a == "vulns":
         return ["--vulns"], "Updates & Schwachstellen prüfen"
+    if a == "vulns_only":
+        srv = str(b.get("server") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", srv) or srv.startswith("-"):
+            raise ValueError("ungültiger Servername")
+        return ["--vulns-only", srv], f"Updates & Schwachstellen prüfen ({srv})"
     if a == "vulns_reread":
         return ["--vulns-reread"], "Schwachstellen neu auswerten"
     if a == "gbpush":
@@ -510,6 +515,7 @@ notifier = load("notify", "notify.py")
 livemod = load("live", "live.py")
 certmod = load("certs", "certs.py")
 vulnfix = load("vulnfix", "vulnfix.py")
+hostkeys = load("hostkeys", "hostkeys.py")
 
 
 def request_stop():
@@ -708,6 +714,18 @@ def patch_info(st=None):
                              for o in srv if o is not s and any(pins.matches(m, o.get("name"), o.get("ip")) for m in grp)]
         out[n] = {"ok": why is None, "why": why, "snapshot": s.get("type") in ("qemu", "lxc"), "partners": partners}
     return out
+
+
+def hostkey_target(name):
+    """Inventar-Daten des Servers und Adresse seines Proxmox-Hosts"""
+    hv = livemod.host_vars(name)
+    node = hv.get("pve_node")
+    return hv, (livemod.host_vars(node).get("ansible_host") if node else None)
+
+
+def hostkey_accept(b):
+    hv, node = hostkey_target(str(b.get("server") or ""))
+    hostkeys.accept(hv, b.get("fps"), node)
 
 
 def vulns_get():
@@ -1250,7 +1268,7 @@ def set_viewer(b):
 
 
 # nur für Admin (Nur-Lesen-Benutzer "ansicht" bekommt 403)
-ADMIN_ONLY_GET = ("/api/settings", "/api/notify", "/api/selfupdate")
+ADMIN_ONLY_GET = ("/api/settings", "/api/hostkey", "/api/notify", "/api/selfupdate")
 
 
 class H(BaseHTTPRequestHandler):
@@ -1311,6 +1329,12 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(snapshots(), ensure_ascii=False))
             if path == "/api/settings":
                 return self.send(200, json.dumps(settings_get(), ensure_ascii=False))
+            if path == "/api/hostkey":
+                try:
+                    q = urllib.parse.parse_qs(url.query)
+                    return self.send(200, json.dumps(hostkeys.info(*hostkey_target(q.get("server", [""])[0])), ensure_ascii=False))
+                except ValueError as e:
+                    return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
             if path == "/api/notify":
                 return self.send(200, json.dumps(notify_get(), ensure_ascii=False))
             if path == "/api/live":
@@ -1395,7 +1419,7 @@ class H(BaseHTTPRequestHandler):
                  "/api/password": change_password, "/api/email": email_save, "/api/email-test": email_test,
                  "/api/push": push_save, "/api/push-test": push_test, "/api/report-send": report_send,
                  "/api/weburl": lambda b: livemod.save_url(b.get("host"), b.get("url")),
-                 "/api/hostopts": hostopts_save, "/api/viewer": set_viewer}
+                 "/api/hostopts": hostopts_save, "/api/viewer": set_viewer, "/api/hostkey": hostkey_accept}
         if self.path in posts:
             try:
                 n = int(self.headers.get("Content-Length", 0))

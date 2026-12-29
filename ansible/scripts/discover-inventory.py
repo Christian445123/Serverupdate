@@ -62,6 +62,20 @@ def load_pins():
     return mod
 
 
+def load_hostkeys():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hostkeys", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hostkeys.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sync_hostkey(hk, pve, g, ip):
+    """SSH-Schlüssel des Gastes abgleichen; hat er sich geändert, muss der Gast ihn über Proxmox bestätigen"""
+    return hk.sync(ip, trusted=lambda: hk.guest_keys(g["type"], g["vmid"], lambda c: pve.run(c, check=False, node=g["node"]).stdout,
+                                                     g.get("os") == "windows"))
+
+
 def settings_id(g, dup_vmids):
     """Schlüssel in servers.json. Gibt es dieselbe VMID auf mehreren Proxmox-Hosts
     (keine Cluster-Kopplung), wird "<knoten>:<vmid>" verwendet, sonst nur die VMID."""
@@ -406,14 +420,20 @@ def main():
     # --- SSH-Keys verteilen ----------------------------------------------------
     if push and key and not args.dry_run:
         log("Verteile SSH-Key an die Gäste ...")
+        hk = load_hostkeys()
         for wk, w in weeks.items():
             for name, hv, g, ip, is_self in w:
                 if is_self or wk == "never":
                     continue
                 ok = push_key(pve_for.get(g["node"], first), g, key, conf["INSTALL_SSHD_LXC"] == "1", hv.get("ansible_user", "root"))
                 print(f"   {'OK  ' if ok else 'FEHLT'} {name} ({ip})")
-                subprocess.run(f"ssh-keygen -R {ip} >/dev/null 2>&1; ssh-keyscan -T 5 -H {ip} >> /root/.ssh/known_hosts 2>/dev/null",
-                               shell=True)
+                st = sync_hostkey(hk, pve_for.get(g["node"], first), g, ip)
+                if st == "changed":
+                    warn(f"{name} ({ip}): Der SSH-Schlüssel hat sich geändert und ließ sich nicht bestätigen. Im Panel unter Schwachstellen prüfen.")
+                elif st == "renewed":
+                    print(f"   {name}: neuer SSH-Schlüssel, vom Gast bestätigt")
+                elif st == "silent":
+                    print(f"   {name}: SSH antwortet gerade nicht, der gespeicherte Schlüssel bleibt")
 
     # --- Inventar schreiben ----------------------------------------------------
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")

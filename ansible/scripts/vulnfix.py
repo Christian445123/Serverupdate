@@ -185,6 +185,10 @@ def outcome(p, h, rc):
                           "Dafür gibt es in den Paketquellen des Servers gerade kein Update. Debian und Ubuntu schließen Lücken oft ohne neue Versionsnummer, "
                           "dann ist es ein Fehlalarm. Sonst das Programm von Hand aktualisieren."))
     items += [dict(f, kind="manual", state="manual", msg="Geht nicht automatisch. " + f["why"]) for f in p["manual"]]
+    if rc and (h or {}).get("sources"):               # häufigster Grund für einen abgebrochenen Lauf
+        for e in items:
+            if e["msg"] == FAILED_RUN:
+                e["msg"] = " ".join(h["sources"])
     return items
 
 

@@ -190,7 +190,8 @@ fi
 # Die VM patcht sich selbst per SSH (der Container ist nicht die VM)
 grep -qF "\$(cat /root/.ssh/id_ed25519.pub)" /root/.ssh/authorized_keys 2>/dev/null \
   || cat /root/.ssh/id_ed25519.pub >> /root/.ssh/authorized_keys
-ssh-keyscan -H 127.0.0.1 >> /root/.ssh/known_hosts 2>/dev/null
+python3 -I '${TARGET_DIR}'/scripts/hostkeys.py --clean || true
+python3 -I '${TARGET_DIR}'/scripts/hostkeys.py --refresh 127.0.0.1 || true
 
 # Zeitplan der Update-Wellen anlegen (übernimmt Wochentag/Uhrzeit des alten Timers)
 [ -f '${TARGET_DIR}'/schedule.json ] || ANSIBLE_DIR='${TARGET_DIR}' python3 -I -c "import importlib.util as u; s=u.spec_from_file_location('p','${TARGET_DIR}/scripts/patchplan.py'); m=u.module_from_spec(s); s.loader.exec_module(m); m.save(m.load())"

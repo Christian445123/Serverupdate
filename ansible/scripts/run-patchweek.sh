@@ -21,6 +21,7 @@
 #     run-patchweek.sh --plan        # Übersicht: was wird wann aktualisiert
 #     run-patchweek.sh --report      # nur anzeigen, welche Updates anstehen
 #     run-patchweek.sh --vulns       # ausstehende Updates + CVEs/KEV/Greenbone bewerten (status/vulns.json)
+#     run-patchweek.sh --vulns-only web01  # dasselbe nur für einen Server
 #     run-patchweek.sh --vulns-reread  # nur Greenbone und CVE-Daten neu auswerten, ohne einen Server anzusprechen
 #     run-patchweek.sh --greenbone-push  # Server-Liste als Ziel/Aufgabe in Greenbone anlegen
 #     run-patchweek.sh --greenbone-scan  # dasselbe und Greenbone-Scan starten
@@ -70,6 +71,7 @@ while [[ $# -gt 0 ]]; do
     --progress) shift; exec python3 -I "${ANSIBLE_DIR}/scripts/progress.py" "$@" ;;
     --report)  ACTION=report; shift ;;
     --vulns)   ACTION=vulns; shift ;;
+    --vulns-only) ACTION=vulns; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
     --vulns-reread) ACTION=vulns; REREAD=1; shift ;;
     --greenbone-push) ACTION=gbpush; shift ;;
     --greenbone-scan) ACTION=gbscan; shift ;;
@@ -90,7 +92,7 @@ while [[ $# -gt 0 ]]; do
     --doctor)  exec bash "${ANSIBLE_DIR}/scripts/doctor.sh" ;;
     --monthly) exec python3 -I "${ANSIBLE_DIR}/scripts/monthly.py" --send ;;
     --backup)  shift; exec bash "${ANSIBLE_DIR}/scripts/backup.sh" "$@" ;;
-    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,41p' "$0"; exit 0 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
 done
@@ -241,11 +243,11 @@ if [[ $ACTION == report ]]; then
   exit $RC
 fi
 if [[ $ACTION == vulns ]]; then
-  set_current "Updates & Schwachstellen prüfen"
+  set_current "Updates & Schwachstellen prüfen${LIMIT:+ ($LIMIT)}"
   mkdir -p "${ANSIBLE_DIR}/status/pending"
-  RC=0; [[ $REREAD -eq 1 ]] || ansible-playbook playbooks/pending.yml || RC=$?
-  python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" || RC=$?
-  if [[ $REREAD -eq 1 ]]; then python3 -I "${ANSIBLE_DIR}/scripts/alerts.py" || true; else vuln_followup; fi
+  RC=0; [[ $REREAD -eq 1 ]] || ansible-playbook playbooks/pending.yml ${LIMIT:+--limit "$LIMIT"} || RC=$?
+  python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" ${LIMIT:+--only "$LIMIT"} || RC=$?
+  if [[ $REREAD -eq 1 ]]; then python3 -I "${ANSIBLE_DIR}/scripts/alerts.py" || true; else vuln_followup ${LIMIT:+"$LIMIT"}; fi
   exit $RC
 fi
 if [[ $ACTION == gbpush || $ACTION == gbscan ]]; then

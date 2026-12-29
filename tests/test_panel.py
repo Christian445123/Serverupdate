@@ -209,6 +209,68 @@ class NurEinServer(unittest.TestCase):
                 run("--only", "gibtsnicht")
 
 
+class SshSchluessel(unittest.TestCase):
+    ED, ED2, RSA = ("ssh-ed25519", "AAAAC3Nz" + "a" * 60), ("ssh-ed25519", "AAAAC3Nz" + "b" * 60), ("ssh-rsa", "AAAAB3Nz" + "c" * 60)
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        with mock.patch.dict(os.environ, KNOWN_HOSTS=os.path.join(self.dir.name, "k")):
+            self.h = load("hostkeys", "hostkeys.py")
+        self.shown = {self.ED, self.RSA}
+        self.h.scan = lambda *a: self.shown
+
+    def test_alter_schluessel_bleibt_ohne_antwort(self):
+        self.assertEqual(self.h.sync("192.0.2.5"), "new")
+        self.shown = set()
+        self.assertEqual(self.h.sync("192.0.2.5"), "silent")
+        self.assertEqual(self.h.known("192.0.2.5"), {self.ED, self.RSA})
+
+    def test_geaendert_nur_mit_bestaetigung(self):
+        self.h.sync("192.0.2.5")
+        self.h.sync("192.0.2.6")
+        self.shown = {self.ED2}
+        for trusted in (None, set, lambda: {self.ED}):
+            self.assertEqual(self.h.sync("192.0.2.5", trusted=trusted), "changed")
+        self.assertIn(self.ED, self.h.known("192.0.2.5"))
+        self.assertEqual(self.h.sync("192.0.2.5", trusted=lambda: {self.ED2}), "renewed")
+        self.assertEqual(self.h.known("192.0.2.5"), {self.ED2})
+        self.assertEqual(self.h.known("192.0.2.6"), {self.ED, self.RSA})
+
+    def test_panel_uebernimmt_nur_den_gezeigten(self):
+        hv = {"ansible_host": "192.0.2.5", "ansible_port": 2222}
+        self.h.sync("192.0.2.5", 2222)
+        self.shown = {self.ED2}
+        i = self.h.info(hv)
+        self.assertEqual((i["state"], i["verified"]), ("changed", None))
+        with self.assertRaises(ValueError):
+            self.h.accept(hv, [self.h.fingerprint(self.ED[1])])
+        self.h.accept(hv, [k["fp"] for k in i["new"]])
+        self.assertEqual((self.h.known("192.0.2.5", 2222), self.h.known("192.0.2.5")), ({self.ED2}, set()))
+
+    def test_fremdes_geraet(self):
+        hv = {"ansible_host": "192.0.2.5", "vmid": 1, "guest_type": "lxc"}
+        self.h.guest_keys = lambda *a: {self.ED2}
+        i = self.h.info(hv, "192.0.2.1")
+        self.assertIs(i["verified"], False)
+        with self.assertRaises(ValueError):
+            self.h.accept(hv, [k["fp"] for k in i["new"]], "192.0.2.1")
+
+    def test_aufraeumen(self):
+        self.assertEqual(self.h.clean(["# 192.0.2.5:22 SSH-2.0-OpenSSH_10.0", "a b c", "a b c", "# mein Kommentar", ""]), ["a b c", "# mein Kommentar"])
+
+
+class Paketquellen(unittest.TestCase):
+    def test_saetze(self):
+        v = load("vulns", "vulns.py")
+        e = "https://enterprise.proxmox.com/debian/pdm"
+        s = v.source_errors([f"E: Failed to fetch {e}/dists/trixie/InRelease  401  Unauthorized [IP: 192.0.2.1 443]", f"E: The repository '{e} trixie InRelease' is not signed.",
+                             "W: Failed to fetch http://alt.example.org/x  404  Not Found"])
+        self.assertEqual(len(s), 2)
+        self.assertIn("Abo", s[0])
+        self.assertIn("gibt es dort nicht mehr", s[1])
+
+
 class Behebung(unittest.TestCase):
     fix = load("vulnfix", "vulnfix.py")
     HOST = {"name": "web01", "os": "linux", "time": "2026-01-02T10:00:00+01:00",

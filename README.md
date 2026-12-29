@@ -230,6 +230,7 @@ Es gibt zwei Wege, beide im Panel unter Einstellungen. Kritische Meldungen gehen
 | `patchweek` | fällige Welle patchen (macht der Timer automatisch) |
 | `patchweek --week 3` / `--web 2` | bestimmte Welle / Webserver-Abschnitt jetzt |
 | `patchweek --server NAME` | einen Server jetzt patchen |
+| `patchweek --vulns-only NAME` | Updates und Schwachstellen nur für diesen Server neu prüfen |
 | `patchweek --fix NAME` | nur die gefundenen Schwachstellen dieses Servers beheben und nachprüfen („Jetzt patchen“) |
 | `patchweek --manual NAME` | einen „nur manuell“-Server patchen |
 | `patchweek --check` | Testlauf ohne Änderungen |
