@@ -564,7 +564,46 @@ def write_history(summary, hosts, gb_info, keep=800):
     os.replace(HISTORY + ".tmp", HISTORY)
 
 
+def previous(only):
+    """Letztes Ergebnis, wenn nur ein Server neu bewertet wird; ohne brauchbares Ergebnis {} (dann alle)."""
+    if not only:
+        return {}
+    try:
+        with open(OUT) as f:
+            d = json.load(f)
+        return d if d.get("generated") and isinstance(d.get("hosts"), list) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def merge_previous(data, old, only):
+    """Nur ein Server wurde neu bewertet: Stand und Daten aller anderen bleiben, wie sie waren. Quellen gelten nur als
+    vollständig, wenn sie es in beiden Prüfungen waren, sonst hielte alerts.py fehlende Funde für behoben."""
+    src, was = data["sources"], old.get("sources") or {}
+    osv, kev = was.get("osv") or {}, was.get("kev") or {}
+    data["generated"] = old["generated"]
+    data["notes"] = list(dict.fromkeys((old.get("notes") or []) + data["notes"]))[:20]
+    src["osv"] = dict(osv, ok=bool(osv.get("ok") and src["osv"]["ok"]))
+    if not kev.get("count"):
+        src["kev"] = kev
+    src["msrc"] = was.get("msrc") or src["msrc"]
+    src["greenbone"] = was.get("greenbone") or src["greenbone"]
+    prev = next((h for h in old["hosts"] if h.get("name") == only), {})
+    for h in data["hosts"]:
+        if prev.get("greenbone") and prev.get("ip") == h.get("ip"):       # Greenbone hat noch nicht neu gescannt
+            h["greenbone"] = prev["greenbone"]
+    data["hosts"] += [h for h in old["hosts"] if h.get("name") != only]
+
+
+def summarize(hosts):
+    s = {l: sum((h.get("counts") or {}).get(l, 0) for h in hosts) for l in LEVELS}
+    return dict(s, servers=len(hosts), pending=sum(h.get("pending", 0) for h in hosts), security=sum(h.get("security", 0) for h in hosts),
+                kev=sum(len(h.get("kev") or []) for h in hosts), unreachable=sum(1 for h in hosts if h.get("error")))
+
+
 def evaluate(args):
+    old = previous(args.only)
+    only = args.only if old else None
     kev, kev_date = load_kev()
     log(f"CISA KEV: {len(kev)} aktiv ausgenutzte CVEs (Stand {kev_date})")
     pend = []
@@ -574,6 +613,10 @@ def evaluate(args):
                 pend.append(json.load(fh))
         except (OSError, ValueError):
             pass
+    if only:
+        pend = [p for p in pend if p.get("host") == only]
+        if not pend:
+            raise RuntimeError(f"Für {only} gibt es keine Update-Liste, der bisherige Stand bleibt.")
     msrc_kb, msrc_docs = ({}, [])
     if any(p.get("os") == "windows" for p in pend):
         msrc_kb, msrc_docs = load_msrc()
@@ -608,11 +651,10 @@ def evaluate(args):
             details[vid] = rec
         return details[vid]
 
-    hosts, summary = [], {l: 0 for l in LEVELS}
-    summary.update(servers=0, pending=0, security=0, kev=0, unreachable=0)
+    hosts = []
     gb_cfg = load_settings()
     gb, gb_info = {}, {"enabled": bool(gb_cfg.get("greenbone_enabled"))}
-    if gb_info["enabled"] and not args.no_greenbone:
+    if gb_info["enabled"] and not args.no_greenbone and not only:
         try:
             gb = greenbone_results(gb_cfg)
             gb_info.update(ok=True, hosts=len(gb))
@@ -625,9 +667,6 @@ def evaluate(args):
         h = {"name": p.get("host"), "ip": p.get("ip"), "os": p.get("os"), "pretty": p.get("pretty") or "",
              "proxmox": bool(p.get("proxmox")), "time": p.get("time"), "reboot_required": p.get("reboot_required"),
              "error": error_de(p.get("error")), "error_raw": p.get("error"), "last_ok": p.get("last_ok"), "health": p.get("health"), "updates": []}
-        summary["servers"] += 1
-        if p.get("error"):
-            summary["unreachable"] += 1
         eco = osv_ecosystem(p)
         if p.get("manager") == "apt":
             for pk in p.get("packages", []):
@@ -720,27 +759,26 @@ def evaluate(args):
             h["greenbone"] = {"time": g["time"], "task": g["task"], "max": max((x["severity"] for x in fs), default=0),
                               "counts": {l: sum(1 for x in fs if x["level"] == l) for l in LEVELS[:4]},
                               "findings": fs[:200]}
-        summary["pending"] += h["pending"]
-        summary["security"] += h["security"]
-        summary["kev"] += len(h["kev"])
-        for l in LEVELS:
-            summary[l] += cnt[l]
         hosts.append(h)
 
-    hosts.sort(key=lambda h: (LEVELS.index(h["worst"]) if h["worst"] in LEVELS else 9, -h["pending"], h["name"] or ""))
     data = {"generated": datetime.datetime.now().isoformat(timespec="seconds"),
             "sources": {"kev": {"count": len(kev), "date": kev_date}, "msrc": msrc_docs,
                         "osv": {"ok": osv_ok, "queries": len(queries), "lookups": lookups}, "greenbone": gb_info},
-            "notes": NOTES[:20], "summary": summary, "hosts": hosts}
+            "notes": NOTES[:20], "hosts": hosts}
+    if only:
+        merge_previous(data, old, only)
+        gb_info = data["sources"]["greenbone"]
+    hosts.sort(key=lambda h: (LEVELS.index(h["worst"]) if h["worst"] in LEVELS else 9, -h["pending"], h["name"] or ""))
+    data["summary"] = summary = summarize(hosts)
     os.makedirs(STATUS, exist_ok=True)
     tmp = OUT + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
     os.chmod(tmp, 0o644)
     os.replace(tmp, OUT)
-    if osv_ok and summary["servers"] > summary["unreachable"]:      # ohne CVE-Daten sähe es fälschlich besser aus
+    if data["sources"]["osv"]["ok"] and summary["servers"] > summary["unreachable"]:      # ohne CVE-Daten sähe es fälschlich besser aus
         write_history(summary, hosts, gb_info)
-    log(f"{summary['servers']} Server, {summary['pending']} Updates, davon {summary['security']} Sicherheit; "
+    log((f"{only} neu bewertet. Insgesamt: " if only else "") + f"{summary['servers']} Server, {summary['pending']} Updates, davon {summary['security']} Sicherheit; "
         f"kritisch {summary['kritisch']}, hoch {summary['hoch']}, aktiv ausgenutzt (KEV) {summary['kev']}")
     for n in NOTES:
         log("Hinweis: " + n)
@@ -751,6 +789,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--no-greenbone", action="store_true")
+    ap.add_argument("--only", metavar="NAME", help="nur diesen Server neu bewerten, alle anderen behalten ihren Stand")
     ap.add_argument("--max-lookups", type=int, default=3000, help="max. OSV-Detailabfragen pro Lauf")
     ap.add_argument("--greenbone-push", action="store_true")
     ap.add_argument("--greenbone-scan", action="store_true")

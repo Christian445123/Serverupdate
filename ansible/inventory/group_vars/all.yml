@@ -35,8 +35,5 @@ pve_use_maintenance_mode: false     # true = ha-manager node-maintenance (PVE >=
 pve_control_node_reboot_delay_min: 5
 
 # --- Benachrichtigung -------------------------------------------------
-# Leer lassen = keine Benachrichtigung. Funktioniert mit ntfy, Gotify (über
-# ntfy-kompatiblen Endpoint), Mattermost/Slack-Webhook (notify_format: json).
-notify_webhook_url: ""              # PLATZHALTER, z.B. https://ntfy.example.com/proxmox-patch
-notify_format: text                 # text | json
+# Push (ntfy) und E-Mail werden im Panel unter „Einstellungen“ eingerichtet.
 notify_title_prefix: "[Proxmox-Patch]"

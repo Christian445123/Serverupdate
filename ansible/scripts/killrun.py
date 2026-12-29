@@ -64,7 +64,7 @@ def main():
             os.killpg(os.getpgid(pid), signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             os.kill(pid, signal.SIGTERM)
-    # Ansible-Container stoppen (der Status-Container heißt patch-status, Apprise apprise)
+    # Ansible-Container stoppen (die übrigen Container heißen patch-status und ntfy)
     try:
         r = subprocess.run(["docker", "ps", "-q", "--filter", "name=^ansible-"], capture_output=True, text=True)
         ids = r.stdout.split()

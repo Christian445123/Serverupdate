@@ -206,6 +206,8 @@ def build_args(b):
         return ["--discover"], "Server-Erkennung"
     if a == "vulns":
         return ["--vulns"], "Updates & Schwachstellen prüfen"
+    if a == "vulns_reread":
+        return ["--vulns-reread"], "Schwachstellen neu auswerten"
     if a == "gbpush":
         return ["--greenbone-push"], "Greenbone: Server übergeben"
     if a == "gbscan":
@@ -456,23 +458,12 @@ def overview(refresh=False):
     return d
 
 
-ALERT = {"t": 0.0, "d": {}}
-
-
 def alert_ways():
-    """Kommen kritische Meldungen an? email_ready/push_ready: True, False oder None (Apprise nicht erreichbar)."""
-    if time.time() - ALERT["t"] > 60:
-        s = notifier.load()
-        try:
-            urls = notifier.apprise_urls(s) if s.get("apprise_password") else []
-            mail = [u for u in urls if u.startswith(("mailto://", "mailtos://"))]
-            ALERT["d"] = {"email_ready": bool(mail),
-                          "push_ready": len(urls) > len(mail)
-                          or bool(s.get("notify_webhook_url") and s.get("notify_format") != "apprise")}
-        except RuntimeError:
-            ALERT["d"] = {"email_ready": None, "push_ready": None}
-        ALERT["t"] = time.time()
-    return ALERT["d"]
+    """Kommen kritische Meldungen an? Push zählt erst, wenn der Test auf dem iPhone bestätigt wurde."""
+    s = notifier.load()
+    have = notifier.ways(s)
+    return {"email_ready": "email" in have, "push_ready": "push" in have and bool(s["notify_push"].get("confirmed")),
+            "push_off": s["notify_push"].get("enabled") is False}
 
 
 def services_get(host):
@@ -546,16 +537,9 @@ def snapshots():
     return d
 
 
-def mask(url):
-    return url[:38] + "…" + url[-4:] if len(url) > 50 else url
-
-
 def settings_get():
     s = notifier.load()
-    url = s.get("notify_webhook_url") or ""
-    return {"notify_url_set": bool(url), "notify_url_masked": mask(url), "notify_format": s.get("notify_format"),
-            "apprise_url": notifier.APPRISE_URL, "apprise_ready": bool(s.get("apprise_password")),
-            "notify_on": s.get("notify_on"), "snapshot_retention_days": int(s.get("snapshot_retention_days") or 7),
+    return {"notify_on": s.get("notify_on"), "snapshot_retention_days": int(s.get("snapshot_retention_days") or 7),
             "update_repo": s.get("update_repo") or "", "update_ref": s.get("update_ref") or "latest",
             "update_token_set": bool(s.get("update_token")),
             "warnings": {k: s.get(k) for k in ("alert_on", "disk_warn_pct", "cert_warn_days", "cert_hosts",
@@ -638,8 +622,8 @@ def track_scans(running):
 
 
 def scan_watch():
-    """Läuft im Hintergrund, auch ohne offenen Browser: nach dem Scan-Ende „Updates & Schwachstellen
-    prüfen“ starten (Ergebnisse und ausstehende Updates neu einlesen, es wird nichts installiert)."""
+    """Läuft im Hintergrund, auch ohne offenen Browser: nach dem Scan-Ende die Ergebnisse
+    aus Greenbone einlesen. Dabei wird kein Server angesprochen und nichts installiert."""
     while True:
         wait = 300
         try:
@@ -652,7 +636,7 @@ def scan_watch():
                 wait = 60                       # läuft gerade etwas anderes: später noch einmal
                 with LOCK:
                     if not job_state()["running"]:
-                        start_job({"action": "vulns"})
+                        start_job({"action": "vulns_reread"})
                         with GB_LOCK:
                             scan_state(dict(scan_state(), refresh=False))
         except Exception as e:  # noqa: BLE001
@@ -823,15 +807,6 @@ def report_send(b):
 
 def settings_save(b):
     s = notifier.load()
-    if "notify_webhook_url" in b:                      # leer = Benachrichtigung aus
-        url = str(b["notify_webhook_url"] or "").strip()
-        if url and not re.fullmatch(r"https?://[^\s'\"]+", url):
-            raise ValueError("Webhook-URL ungültig (muss mit https:// beginnen).")
-        s["notify_webhook_url"] = url
-    if "notify_format" in b:
-        if b["notify_format"] not in ("apprise", "discord", "text", "json"):
-            raise ValueError("Format ungültig")
-        s["notify_format"] = b["notify_format"]
     if "notify_on" in b:
         if b["notify_on"] not in ("error", "always", "never"):
             raise ValueError("Auswahl ungültig")
@@ -867,178 +842,85 @@ def settings_save(b):
         cert_check()
 
 
-def notify_test(b):
-    s = notifier.load()
-    if b.get("notify_webhook_url"):                    # noch ungespeicherte URL testen
-        s["notify_webhook_url"] = str(b["notify_webhook_url"]).strip()
-    for k in ("notify_format",):
-        if b.get(k):
-            s[k] = b[k]
-    notifier.send("Testnachricht", "Die Benachrichtigung vom Patch-Panel funktioniert. ✔", s)
-
-
-APPRISE_KEY = notifier.APPRISE_URL.rsplit("/", 1)[1]
-
-
-_apprise = notifier.apprise
-_apprise_urls = notifier.apprise_urls
-
-
-def apprise_targets():
-    urls = _apprise_urls()
-    mail = next((m for m in map(mail_parse, urls) if m), None)
-    push = next((u for u in urls if u.startswith(PUSH)), "")
-    pu = urllib.parse.urlsplit(push)
-
-    def label(u):
-        if u.startswith(MAIL):
-            m = mail_parse(u)
-            return "E-Mail an " + m["to"] if m else "E-Mail"
-        return "Push (Bark)" if u.startswith(PUSH) else u.split("://")[0] + "://" + u.split("://", 1)[1][:6] + "…"
-    return {"targets": [label(u) for u in urls], "ok": True,
-            "push": {"server": ("https://" if pu.scheme == "barks" else "http://") + pu.netloc,
-                     "key": pu.path.strip("/").split("/")[0]} if push else None,
-            "email": {k: mail[k] for k in ("account", "user", "to", "smtp", "port")} if mail else None}
-
-
-def apprise_targets_save(b):
-    urls = [u.strip() for u in re.split(r"[\s,]+", str(b.get("urls") or "")) if u.strip()]
-    try:   # E-Mail und Push (eigene Bereiche im Panel) beim Speichern der übrigen Ziele behalten
-        old = _apprise_urls()
-        for kind in (("mailto://", "mailtos://"), PUSH):
-            if not any(x.startswith(kind) for x in urls):
-                urls += [u for u in old if u.startswith(kind)]
-    except RuntimeError:
-        pass
-    for u in urls:
-        if not re.fullmatch(r"[a-z][a-z0-9+]*://\S+", u):
-            raise ValueError(f"Keine gültige Apprise-URL: {u[:40]}")
-    _apprise_store(urls)
-
-
-def _apprise_store(urls):
-    """Ziele wörtlich als Konfigurationstext ablegen. Über "urls" gespeichert schreibt Apprise die Adressen um
-    und kürzt dabei den SMTP-Benutzer „name@domain“ auf „name“, dann lehnt der Mailserver die Anmeldung ab."""
-    urls = [mail_url(m) if (m := mail_parse(u)) else u for u in urls]
-    if urls:
-        code, txt = _apprise(f"/add/{APPRISE_KEY}", {"config": "\n".join(urls), "format": "text"})
-    else:
-        code, txt = _apprise(f"/del/{APPRISE_KEY}")
-    if code not in (200, 204) and (urls or code != 404):
-        raise RuntimeError(f"Apprise hat die Ziele abgelehnt (HTTP {code}): {txt[:300]}")
-
-
-def apprise_repair(tries=20, wait=15):
-    """Einmal nach dem Start: ein von Apprise umgeschriebenes E-Mail-Ziel wieder mit vollem Benutzer ablegen."""
-    for _ in range(tries):
-        try:
-            urls = _apprise_urls()
-            if any(urllib.parse.urlsplit(u).username for u in urls if mail_parse(u)):
-                _apprise_store(urls)
-                print("E-Mail-Ziel in Apprise repariert (SMTP-Benutzer war gekürzt)", flush=True)
-            return
-        except Exception:   # Container startet evtl. noch
-            time.sleep(wait)
-
-
-MAIL = ("mailto://", "mailtos://")
-
-
-def mail_parse(url):
-    """E-Mail-Ziel aus dem Panel in seine Felder zerlegen, auch in der von Apprise umgeschriebenen Form
-    (mailtos://name:pass@domain/empfänger?smtp=…&from=Patch-Management). Andere Ziele -> None."""
-    if not url.startswith(MAIL):
-        return None
-    u = urllib.parse.urlsplit(url)
-    q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-    if not q.get("from", "").startswith("Patch-Management"):
-        return None
-    un = urllib.parse.unquote
-    m = re.search(r"<([^>]+)>", q["from"])
-    if u.username is None:
-        user, pw, to = q.get("user", ""), q.get("pass", ""), q.get("to", "")
-        acc = m.group(1) if m else user
-    else:
-        user, pw = un(u.username), un(u.password or "")
-        acc = m.group(1) if m else f"{user}@{u.hostname}"
-        if user == acc.split("@")[0]:
-            user = acc                      # gekürzten Benutzer wiederherstellen
-        to = ",".join(un(x) for x in u.path.split("/") if x) or q.get("to", "") or acc   # ohne Empfänger = an den Absender
-    return {"account": acc, "user": user, "password": pw, "to": to, "smtp": q.get("smtp", ""),
-            "port": str(u.port or ("465" if q.get("mode") == "ssl" else ""))}
-
-
-def mail_url(m):
-    q = urllib.parse.quote
-    return (f"mailtos://{m['account'].split('@', 1)[1]}" + (f":{m['port']}" if m["port"] else "") + "/?"
-            + f"user={q(m['user'], safe='')}&pass={q(m['password'], safe='')}&from={q('Patch-Management<' + m['account'] + '>', safe='')}"
-            + f"&to={q(m['to'], safe='@')}&smtp={m['smtp']}" + ("&mode=ssl" if m["port"] == "465" else ""))
-
-
 EMAIL_RE = r"[^@\s<>,;'\"]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 
 
+def notify_get():
+    """E-Mail und Push für die Einstellungen (ohne Passwort)"""
+    s = notifier.load()
+    m, p = s.get("notify_mail") or {}, s.get("notify_push") or {}
+    return {"email": {k: m.get(k) or "" for k in ("account", "user", "to", "smtp", "port")} if m.get("account") else None,
+            "push": {k: p.get(k) for k in ("enabled", "topic", "url", "sound", "confirmed")} if p.get("topic") else None}
+
+
 def email_save(b):
-    """E-Mail-Ziel (mailtos://…) in Apprise anlegen/ersetzen; leeres Konto = E-Mail entfernen."""
+    """E-Mail-Konto speichern; leerer Absender = E-Mail entfernen."""
+    s = notifier.load()
     acc = str(b.get("account") or "").strip()
-    others = [u for u in _apprise_urls() if not u.startswith(("mailto://", "mailtos://"))]
     if not acc:
-        urls = others
-    else:
-        if not re.fullmatch(EMAIL_RE, acc):
-            raise ValueError("Absender muss eine E-Mail-Adresse sein.")
-        user = str(b.get("user") or "").strip() or acc
-        if re.search(r"\s", user):
-            raise ValueError("Benutzername ungültig")
-        to = [t.strip() for t in re.split(r"[,;\s]+", str(b.get("to") or acc)) if t.strip()]
-        for t in to:
-            if not re.fullmatch(EMAIL_RE, t):
-                raise ValueError(f"Ungültige Empfänger-Adresse: {t}")
-        pw = str(b.get("password") or "")
-        if not pw and b.get("keep_password"):
-            pw = next((m["password"] for m in map(mail_parse, _apprise_urls()) if m), "")
-        if not pw:
-            raise ValueError("SMTP-Passwort fehlt.")
-        smtp = str(b.get("smtp") or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z0-9-]+", smtp):
-            raise ValueError("SMTP-Server fehlt oder ungültig (z. B. smtp.gmail.com)")
-        port = str(b.get("port") or "").strip()
-        if port and not port.isdigit():
-            raise ValueError("Port ungültig")
-        urls = others + [mail_url({"account": acc, "user": user, "password": pw, "to": ",".join(to), "smtp": smtp, "port": port})]
-    _apprise_store(urls)
+        s["notify_mail"] = {}
+        return notifier.save(s)
+    if not re.fullmatch(EMAIL_RE, acc):
+        raise ValueError("Absender muss eine E-Mail-Adresse sein.")
+    user = str(b.get("user") or "").strip() or acc
+    if re.search(r"\s", user):
+        raise ValueError("Benutzername ungültig")
+    to = [t.strip() for t in re.split(r"[,;\s]+", str(b.get("to") or acc)) if t.strip()]
+    for t in to:
+        if not re.fullmatch(EMAIL_RE, t):
+            raise ValueError(f"Ungültige Empfänger-Adresse: {t}")
+    smtp = str(b.get("smtp") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z0-9-]+", smtp):
+        raise ValueError("SMTP-Server fehlt oder ungültig (z. B. smtp.gmail.com)")
+    port = str(b.get("port") or "").strip()
+    if port and not (port.isdigit() and 0 < int(port) < 65536):
+        raise ValueError("Port ungültig")
+    old = s.get("notify_mail") or {}
+    pw = str(b.get("password") or "")
+    if not pw and b.get("keep_password"):
+        if old.get("password") and old.get("smtp") != smtp:      # gespeichertes Passwort nie an einen anderen Server schicken
+            raise ValueError("Der SMTP-Server ist neu, bitte das Passwort noch einmal eingeben.")
+        pw = old.get("password") or ""
+    if not pw:
+        raise ValueError("SMTP-Passwort fehlt.")
+    s["notify_mail"] = {"account": acc, "user": user, "password": pw, "to": ",".join(to), "smtp": smtp, "port": port}
+    notifier.save(s)
 
 
-PUSH = ("bark://", "barks://")
-# leise: Meldung erscheint auf dem Display, aber ohne Ton
-PUSH_ARGS = "?sound=silence&level=active&group=Patch-Management"
+def email_test(b):
+    notifier.send_mail("[Proxmox-Patch] Testnachricht", "Die E-Mail-Benachrichtigung vom Patch-Panel funktioniert.")
 
 
 def push_save(b):
-    """Push aufs iPhone über die App Bark: Ziel in Apprise anlegen/ersetzen; leerer Schlüssel = entfernen.
-    Als Schlüssel geht auch die ganze Adresse aus der App (https://api.day.app/SCHLÜSSEL/...)."""
-    key, server = str(b.get("key") or "").strip(), str(b.get("server") or "").strip() or "https://api.day.app"
-    m = re.match(r"(https?://[^/\s]+)/([^/\s?]+)", key)
-    if m:
-        server, key = m.groups()
-    urls = [u for u in _apprise_urls() if not u.startswith(PUSH)]
-    if key:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", key):
-            raise ValueError("Geräteschlüssel ungültig. In der App Bark steht er in der Adresse nach api.day.app/")
-        m = re.fullmatch(r"(https?)://([A-Za-z0-9.-]+(?::\d{1,5})?)/?", server)
-        if not m:
-            raise ValueError("Server im Format https://api.day.app")
-        urls.append(f"{'barks' if m.group(1) == 'https' else 'bark'}://{m.group(2)}/{key}/{PUSH_ARGS}")
-    _apprise_store(urls)
+    """Push an/aus, mit oder ohne Ton, bestätigt (Test ist angekommen), neue Adresse"""
+    s = notifier.load()
+    p = dict(s.get("notify_push") or {})
+    p.update({k: bool(b[k]) for k in ("enabled", "sound", "confirmed") if k in b})
+    if b.get("renew"):
+        p["topic"] = ""
+    s["notify_push"] = p
+    changed = notifier.push_config(s)
+    notifier.save(s)
+    if b.get("renew") and changed:
+        notifier.push_restart()
 
 
 def push_test(b):
-    urls = [u for u in _apprise_urls() if u.startswith(PUSH)]
-    if not urls:
-        raise RuntimeError("Erst den Bark-Schlüssel speichern.")
-    code, txt = _apprise("/notify/", {"urls": " ".join(urls), "title": "[Proxmox-Patch] Testnachricht", "body": "Push vom Patch-Panel funktioniert."})
-    if code != 200:
-        raise RuntimeError("Bark hat die Nachricht nicht angenommen. Schlüssel und Server prüfen.")
+    notifier.send_push("[Proxmox-Patch] Testnachricht", "Push vom Patch-Panel funktioniert.")
+
+
+def push_follow():
+    """Nach dem Start: Hat die VM eine neue Adresse, muss ntfy sie kennen (und das iPhone neu abonnieren)."""
+    try:
+        s = notifier.load()
+        ip = notifier.vm_ip()
+        if (s.get("notify_push") or {}).get("topic") and ip and f"//{ip}:" not in s["notify_push"].get("url", ""):
+            notifier.push_config(s)
+            notifier.save(s)
+            notifier.push_restart()
+            print(f"Push-Dienst auf neue Adresse umgestellt: {s['notify_push']['url']}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("Push-Dienst: Adresse konnte nicht geprüft werden:", e, flush=True)
 
 
 def change_password(b):
@@ -1368,7 +1250,7 @@ def set_viewer(b):
 
 
 # nur für Admin (Nur-Lesen-Benutzer "ansicht" bekommt 403)
-ADMIN_ONLY_GET = ("/api/settings", "/api/apprise", "/api/selfupdate")
+ADMIN_ONLY_GET = ("/api/settings", "/api/notify", "/api/selfupdate")
 
 
 class H(BaseHTTPRequestHandler):
@@ -1429,11 +1311,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(snapshots(), ensure_ascii=False))
             if path == "/api/settings":
                 return self.send(200, json.dumps(settings_get(), ensure_ascii=False))
-            if path == "/api/apprise":
-                try:
-                    return self.send(200, json.dumps(apprise_targets(), ensure_ascii=False))
-                except RuntimeError as e:
-                    return self.send(200, json.dumps({"ok": False, "error": str(e), "targets": []}, ensure_ascii=False))
+            if path == "/api/notify":
+                return self.send(200, json.dumps(notify_get(), ensure_ascii=False))
             if path == "/api/live":
                 q = urllib.parse.parse_qs(url.query)
                 h = q.get("host", [""])[0]
@@ -1513,7 +1392,7 @@ class H(BaseHTTPRequestHandler):
             except (ValueError, KeyError, TypeError) as e:
                 return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
         posts = {"/api/stop": lambda b: request_stop(), "/api/kill": lambda b: kill_run(), "/api/settings": settings_save,
-                 "/api/notify-test": notify_test, "/api/password": change_password, "/api/apprise": apprise_targets_save, "/api/email": email_save,
+                 "/api/password": change_password, "/api/email": email_save, "/api/email-test": email_test,
                  "/api/push": push_save, "/api/push-test": push_test, "/api/report-send": report_send,
                  "/api/weburl": lambda b: livemod.save_url(b.get("host"), b.get("url")),
                  "/api/hostopts": hostopts_save, "/api/viewer": set_viewer}
@@ -1521,12 +1400,11 @@ class H(BaseHTTPRequestHandler):
             try:
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
-                if self.path in ("/api/settings", "/api/password", "/api/viewer"):
+                if self.path in ("/api/settings", "/api/password", "/api/viewer", "/api/email", "/api/push"):
                     with SLOCK:
                         posts[self.path](body)
                 else:
                     posts[self.path](body)
-                ALERT["t"] = 0.0                       # Meldewege könnten sich geändert haben
                 return self.send(200, '{"ok":true}')
             except (BrokenPipeError, ConnectionResetError):
                 return
@@ -1579,5 +1457,5 @@ if __name__ == "__main__":
     print(f"Patch-Plan Weboberfläche auf Port {PORT}")
     threading.Thread(target=warm, daemon=True).start()
     threading.Thread(target=scan_watch, daemon=True).start()
-    threading.Thread(target=apprise_repair, daemon=True).start()
+    threading.Thread(target=push_follow, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

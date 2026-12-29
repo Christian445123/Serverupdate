@@ -2,8 +2,7 @@
 #  Weboberfläche + API für das Patch-Management (Projekt "ansible-ui")
 #
 #   Status-API     http://<ansible-vm>:8088/status.json   für Dashboards (nur lesen)
-#   Apprise-API    http://<ansible-vm>:8000                 Benachrichtigungen (Discord, Telegram, Mail, …)
-#                  Login admin / APPRISE_PASSWORD aus /opt/ansible-ui/.env, Ziele unter Konfiguration "patch"
+#   Push (ntfy)    http://<ansible-vm>:2586                 Meldungen aufs iPhone, Einrichtung im Panel
 #
 #  Weboberfläche (Plan, Starten, Verlauf): webadmin.py auf Port 8089 (systemd).
 #  Start/Update:  cd /opt/ansible-patch/docker && docker compose -p ansible-ui --env-file /opt/ansible-ui/.env up -d
@@ -19,25 +18,17 @@ services:
       - /opt/ansible-patch/status:/usr/share/nginx/html:ro
       - ./status-nginx.conf:/etc/nginx/conf.d/default.conf:ro
 
-  apprise:
-    image: caronc/apprise:latest
-    container_name: apprise
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: ntfy
     restart: unless-stopped
     user: "1000:1000"
+    command: ["serve", "--config", "/etc/ntfy/server.yml"]
     ports:
-      - "8000:8000"
-    environment:
-      APPRISE_STATEFUL_MODE: simple
-      APPRISE_WORKER_COUNT: "1"
-      APPRISE_DEFAULT_FORMAT: text
-      APPRISE_AUTH_REQUIRED: "yes"
-      APPRISE_USER: admin
-      APPRISE_PASSWORD: ${APPRISE_PASSWORD:?APPRISE_PASSWORD fehlt in /opt/ansible-ui/.env}
-      TZ: Europe/Berlin   # an deine Zeitzone anpassen
+      - "2586:2586"
     volumes:
-      - /opt/ansible-ui/apprise/config:/config
-      - /opt/ansible-ui/apprise/attach:/attach
-    tmpfs:
-      - /tmp
+      # der Ordner, nicht die Datei: server.yml wird beim Ändern ersetzt
+      - /opt/ansible-ui/ntfy:/etc/ntfy:ro
+      - /opt/ansible-ui/ntfy/data:/var/lib/ntfy
     security_opt:
       - no-new-privileges:true

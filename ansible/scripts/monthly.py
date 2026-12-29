@@ -161,7 +161,7 @@ def main():
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", a.month):
         ap.error("Monat im Format JJJJ-MM")
     s = notify.load()
-    if a.scheduled and (not s.get("report_monthly") or not (s.get("notify_webhook_url") or "").strip()):
+    if a.scheduled and (not s.get("report_monthly") or not notify.ways(s)):
         print("Monatsbericht ist ausgeschaltet oder es ist keine Benachrichtigung eingerichtet.")
         return 0
     d = collect(a.month)

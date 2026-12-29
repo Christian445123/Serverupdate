@@ -8,10 +8,10 @@ Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und 
 
 ## Funktionen
 
-- **Eine VM, ein Skript:** `install-ansible-proxmox.sh` lädt ein Debian-Cloud-Image, erstellt die VM `ansible01`, installiert Docker, Ansible (als Container), Panel, Apprise und fail2ban.
+- **Eine VM, ein Skript:** `install-ansible-proxmox.sh` lädt ein Debian-Cloud-Image, erstellt die VM `ansible01`, installiert Docker, Ansible (als Container), Panel, Push-Dienst und fail2ban.
 - **Automatische Server-Erkennung:** Alle laufenden Linux-VMs, -LXCs und Windows-VMs werden aus Proxmox gelesen (auch mehrere Hosts). Vorlagen und gestoppte Systeme werden ausgelassen.
-- **Updates & Schwachstellen:** pro Server die ausstehenden Updates mit Einstufung und den schlimmsten Punkten auf Deutsch; aktiv ausgenutzte Lücken (CISA KEV, Microsoft) werden als kritisch markiert. Dreimal täglich neu, mit Verlauf. „Jetzt patchen“ behebt genau diese Schwachstellen, auch Zertifikate, schwache SSH-Verfahren und TCP-Zeitstempel aus Greenbone, und zeigt danach das Ergebnis je Punkt.
-- **Warnungen:** neue kritische Lücken, fast volle Platten und ablaufende Zertifikate sofort per Push (Bark, leise) und E-Mail.
+- **Updates & Schwachstellen:** pro Server die ausstehenden Updates mit Einstufung und den schlimmsten Punkten auf Deutsch; aktiv ausgenutzte Lücken (CISA KEV, Microsoft) werden als kritisch markiert. Dreimal täglich neu, mit Verlauf. „Jetzt patchen“ behebt genau diese Schwachstellen und fasst nur diesen Server an, auch Zertifikate, schwache SSH-Verfahren und TCP-Zeitstempel aus Greenbone, und zeigt danach das Ergebnis je Punkt.
+- **Warnungen:** neue kritische Lücken, fast volle Platten und ablaufende Zertifikate sofort per Push und E-Mail.
 - **Monatsbericht** per E-Mail und **Server-Zustand** (Platte, RAM, Laufzeit) in der Übersicht.
 - **Greenbone/OpenVAS:** Scan-Ergebnisse je Server im Panel, Server-Liste als Ziel an Greenbone übergeben, Scan starten.
 - **Windows-Server** (2019/2022/2025): Windows-Updates über OpenSSH mit Key, vorher Snapshot, Neustart nur wenn nötig, Dienst-Prüfung. Gesperrte Updates per KB-Nummer.
@@ -23,7 +23,7 @@ Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und 
 - **Externe Server** (Hetzner, VPS, andere Standorte): nur Updates, kein Snapshot.
 - **Web-Panel (Port 8089):** Plan, Kalender mit Drag & Drop, Updates starten, Restzeit, Abbrechen (sanft/sofort), Live-Ansicht vom Server, Website-Check, Verlauf, Snapshots, Einstellungen.
 - **Hängende Updates:** Ein hängender Server wird übersprungen, am Ende erneut versucht (max. 10 Min.) und sonst mit Fehler-Mail abgebrochen.
-- **Benachrichtigung über Apprise** (E-Mail per SMTP, Discord, Telegram, ntfy, Gotify, Pushover …).
+- **Benachrichtigung** per E-Mail (direkt über deinen Mailserver) und per Push aufs iPhone im Heimnetz (eigener ntfy-Dienst in der VM).
 - **fail2ban** schützt SSH und das Panel der Ansible-VM.
 - **Status-API** (`status.json`, Port 8088) für dein Dashboard (Homepage, Homarr, Grafana …).
 - **Paket-Sperren und Ausnahme-Tage pro Server:** Pakete nie automatisch aktualisieren (`apt-mark hold`), Server an bestimmten Tagen auslassen.
@@ -38,7 +38,7 @@ Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und 
 │                                                                  │
 │  ┌──────────── VM ansible01 (Debian 13) ────────────┐            │
 │  │  Docker: ansible-patch (ansible-core 2.18)        │            │
-│  │          apprise  (8000)   status-nginx (8088)    │   SSH      │
+│  │          ntfy     (2586)   status-nginx (8088)    │   SSH      │
 │  │  systemd: Zeitplan, Panel (8089), Aufräumen       │ ─────────► VMs / LXCs / Docker
 │  │  fail2ban                                         │            │
 │  └───────────────────────────────────────────────────┘ ─────────► externe Server (VPS)
@@ -88,7 +88,7 @@ Das Skript
 
 1. lädt das Debian-13-Cloud-Image und legt die VM `ansible01` (VMID 900, 2 vCPU, 2 GB RAM, 20 GB) an,
 2. startet sie und ermittelt die per DHCP vergebene IP,
-3. installiert Docker, den Ansible-Container, Panel, Status-API, Apprise und fail2ban,
+3. installiert Docker, den Ansible-Container, Panel, Status-API, Push-Dienst (ntfy) und fail2ban,
 4. trägt den SSH-Key der VM auf dem Proxmox-Host ein (für Snapshots),
 5. räumt alle temporären Dateien wieder weg,
 6. startet den Einrichtungs-Assistenten `setup-servers`.
@@ -197,7 +197,7 @@ Das setzt das root-Passwort, erlaubt SSH für root, legt den Benutzer `greenbone
 |---|---|---|
 | Patch-Panel | `http://<IP-der-VM>:8089` | `admin` / `WEB_PASSWORD` aus `/opt/ansible-ui/.env` |
 | Status-API (nur lesen) | `http://<IP-der-VM>:8088/status.json` | frei im LAN |
-| Apprise | `http://<IP-der-VM>:8000/cfg/patch` | `admin` / `APPRISE_PASSWORD` aus `/opt/ansible-ui/.env` |
+| Push-Dienst (ntfy) | `http://<IP-der-VM>:2586` | nur mit dem Topic-Namen aus den Einstellungen |
 
 Reiter im Panel: **Übersicht**, **Server & Plan**, **Zeitplan**, **Updates starten**, **Live vom Server**, **Verlauf**, **Statistik**, **Schwachstellen**, **Snapshots**, **Einstellungen**.
 
@@ -216,12 +216,11 @@ Reiter im Panel: **Übersicht**, **Server & Plan**, **Zeitplan**, **Updates star
 
 ## Benachrichtigungen
 
-Alle Meldungen laufen über den [Apprise](https://github.com/caronc/apprise)-Container.
+Es gibt zwei Wege, beide im Panel unter Einstellungen. Kritische Meldungen gehen immer über beide.
 
-- **E-Mail per SMTP:** Panel → Einstellungen → E-Mail-Benachrichtigung (Server, Port 587/465, Benutzer, Passwort, Absender, Empfänger).
-- **Push aufs iPhone:** App [Bark](https://github.com/Finb/Bark) installieren und die dort angezeigte Adresse unter Einstellungen → Push aufs iPhone einfügen. Meldungen kommen ohne Ton.
+- **E-Mail per SMTP:** Panel → Einstellungen → E-Mail (Server, Port 587/465, Benutzer, Passwort, Absender, Empfänger).
+- **Push aufs iPhone:** App [ntfy](https://ntfy.sh) installieren und Topic und Serveradresse aus Einstellungen → Push aufs iPhone eintragen. Meldungen kommen ohne Ton, umstellbar. Den Text holt das iPhone aus der VM, das geht nur im Heimnetz (oder per VPN). Unterwegs erscheint nur „New message“. Apple stellt Pushs nur über seinen eigenen Dienst zu, deshalb schickt die VM ein Wecksignal ohne Text und Titel über ntfy.sh.
 - **Warnungen und Monatsbericht:** Einstellungen → Warnungen und Monatsbericht: was sofort gemeldet wird, Grenzwerte für Platte und Zertifikat, weitere Domains, Bericht an/aus.
-- **Andere Dienste:** Panel → Einstellungen → Apprise-Ziele, z. B. `discord://ID/TOKEN`, `tgram://BOT/CHAT`, `ntfy://thema`.
 - **Gemeldet wird:** fehlgeschlagene oder abgebrochene Läufe, hängende Server, Rollbacks, abgestürzte Dienste in der VM und fail2ban-Sperren. Optional jeder Lauf.
 
 ## Befehle (in der Ansible-VM als root)
@@ -265,7 +264,7 @@ Protokolle: `/var/log/ansible-patch/`.
 │   ├── playbooks/            # patch-week (Linux + Windows), pve-hosts, pending, rollback, reboot, snapshot-*
 │   ├── tasks/                # Snapshot, Docker-Update, Health-Check, Notify
 │   ├── scripts/              # patchweek, Panel, Zeitplan, Erkennung, Assistent, vulns.py (CVE/Greenbone), alerts.py, certs.py, monthly.py
-│   ├── docker/               # Ansible-Image, Compose (Apprise, Status)
+│   ├── docker/               # Ansible-Image, Compose (Push, Status)
 │   ├── systemd/              # Timer und Dienste
 │   └── fail2ban/
 ├── tests/                    # python3 -m unittest discover tests

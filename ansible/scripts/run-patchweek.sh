@@ -21,6 +21,7 @@
 #     run-patchweek.sh --plan        # Übersicht: was wird wann aktualisiert
 #     run-patchweek.sh --report      # nur anzeigen, welche Updates anstehen
 #     run-patchweek.sh --vulns       # ausstehende Updates + CVEs/KEV/Greenbone bewerten (status/vulns.json)
+#     run-patchweek.sh --vulns-reread  # nur Greenbone und CVE-Daten neu auswerten, ohne einen Server anzusprechen
 #     run-patchweek.sh --greenbone-push  # Server-Liste als Ziel/Aufgabe in Greenbone anlegen
 #     run-patchweek.sh --greenbone-scan  # dasselbe und Greenbone-Scan starten
 #     run-patchweek.sh --discover    # Server aus Proxmox neu einlesen
@@ -50,7 +51,7 @@ CHECK=""
 CLEANUP_ONLY=0
 LIMIT=""
 ACTION=patch
-FIX=0; FIX_SKIP=""; FIX_SCAN=0
+FIX=0; FIX_SKIP=""; FIX_SCAN=0; REREAD=0
 SNAP=""
 HANG_HOSTS=""
 STOP_FILE="${ANSIBLE_DIR}/STOP"     # existiert sie, endet der laufende Patch nach dem aktuellen Server
@@ -69,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     --progress) shift; exec python3 -I "${ANSIBLE_DIR}/scripts/progress.py" "$@" ;;
     --report)  ACTION=report; shift ;;
     --vulns)   ACTION=vulns; shift ;;
+    --vulns-reread) ACTION=vulns; REREAD=1; shift ;;
     --greenbone-push) ACTION=gbpush; shift ;;
     --greenbone-scan) ACTION=gbscan; shift ;;
     --fix)     WEEK=server; FIX=1; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
@@ -88,7 +90,7 @@ while [[ $# -gt 0 ]]; do
     --doctor)  exec bash "${ANSIBLE_DIR}/scripts/doctor.sh" ;;
     --monthly) exec python3 -I "${ANSIBLE_DIR}/scripts/monthly.py" --send ;;
     --backup)  shift; exec bash "${ANSIBLE_DIR}/scripts/backup.sh" "$@" ;;
-    -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
 done
@@ -192,8 +194,8 @@ record_run() {  # $1 = Lauf-Bezeichnung, $2 = Exit-Code (130 = abgebrochen)
   notify_run "$1" "$2" "$START"
 }
 
-vuln_followup() {  # Zertifikate prüfen, dann neue kritische Lücken/Warnungen melden (Fehler brechen nichts ab)
-  python3 -I "${ANSIBLE_DIR}/scripts/certs.py" || echo "WARNUNG: Zertifikats-Prüfung fehlgeschlagen."
+vuln_followup() {  # [$1 = nur dieser Server] Zertifikate prüfen, dann neue kritische Lücken/Warnungen melden (Fehler brechen nichts ab)
+  python3 -I "${ANSIBLE_DIR}/scripts/certs.py" ${1:+--only "$1"} || echo "WARNUNG: Zertifikats-Prüfung fehlgeschlagen."
   python3 -I "${ANSIBLE_DIR}/scripts/alerts.py" || echo "WARNUNG: Sofort-Meldung konnte nicht gesendet werden – nächster Versuch bei der nächsten Prüfung."
 }
 
@@ -241,9 +243,9 @@ fi
 if [[ $ACTION == vulns ]]; then
   set_current "Updates & Schwachstellen prüfen"
   mkdir -p "${ANSIBLE_DIR}/status/pending"
-  RC=0; ansible-playbook playbooks/pending.yml || RC=$?
+  RC=0; [[ $REREAD -eq 1 ]] || ansible-playbook playbooks/pending.yml || RC=$?
   python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" || RC=$?
-  vuln_followup
+  if [[ $REREAD -eq 1 ]]; then python3 -I "${ANSIBLE_DIR}/scripts/alerts.py" || true; else vuln_followup; fi
   exit $RC
 fi
 if [[ $ACTION == gbpush || $ACTION == gbscan ]]; then
@@ -266,7 +268,8 @@ fi
 
 # Inventar automatisch aus Proxmox aktualisieren (neue Server kommen von selbst dazu)
 # (nicht bei reinen Webserver-Läufen: externe Server brauchen keine Verbindung zu Proxmox)
-if [[ "$WEEK" != web* ]] && [[ -f "${ANSIBLE_DIR}/discover.conf" ]] && grep -q '^AUTO_DISCOVER=1' "${ANSIBLE_DIR}/discover.conf"; then
+# (nicht bei einem einzelnen Server: dafür reicht das vorhandene Inventar, andere Server werden nicht angefasst)
+if [[ "$WEEK" != web* ]] && [[ -z "$LIMIT" || ! -f "${ANSIBLE_DIR}/inventory/hosts.yml" ]] && [[ -f "${ANSIBLE_DIR}/discover.conf" ]] && grep -q '^AUTO_DISCOVER=1' "${ANSIBLE_DIR}/discover.conf"; then
   python3 -I "${ANSIBLE_DIR}/scripts/discover-inventory.py" \
     || echo "WARNUNG: Auto-Discovery fehlgeschlagen – nutze vorhandenes Inventar."
 fi
@@ -285,7 +288,7 @@ case "$WEEK" in
   web[123]) WEB_PARTS=("${WEEK:3}") ;;
 esac
 
-echo "=== $(date '+%F %T') – Patch-Woche ${WEEK} ${CHECK:+(TESTLAUF)} ==="
+echo "=== $(date '+%F %T') – $([[ -n "$LIMIT" ]] && echo "Nur Server ${LIMIT}" || echo "Patch-Woche ${WEEK}") ${CHECK:+(TESTLAUF)} ==="
 case "$WEEK" in
   1|2|3) set_current "Welle ${WEEK}" "$(group_hosts "patch_week_${WEEK}")" ;;
   4)     set_current "Welle 4 (Proxmox-Hosts)" "$(group_hosts pve_nodes)" ;;
@@ -326,7 +329,7 @@ esac
 if [[ "$WEEK" == server && -z "$CHECK" && ( $RC -eq 0 || $FIX -eq 1 ) ]]; then
   set_current "Updates & Schwachstellen prüfen (${LIMIT})"
   mkdir -p "${ANSIBLE_DIR}/status/pending"
-  { ansible-playbook playbooks/pending.yml --limit "$LIMIT" && python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" && vuln_followup; } \
+  { ansible-playbook playbooks/pending.yml --limit "$LIMIT" && python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" --only "$LIMIT" && vuln_followup "$LIMIT"; } \
     || echo "WARNUNG: Schwachstellen konnten nicht neu bewertet werden."
   if [[ $FIX -eq 1 ]]; then
     python3 -I "${ANSIBLE_DIR}/scripts/vulnfix.py" result "$LIMIT" --rc $RC || true

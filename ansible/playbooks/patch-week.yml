@@ -26,8 +26,8 @@
     - name: Startmeldung
       ansible.builtin.include_tasks: ../tasks/notify.yml
       vars:
-        notify_subject: "Woche {{ patch_week }} gestartet"
-        notify_body: "Gäste: {{ groups[('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week)))] | default([]) | join(', ') }}"
+        notify_subject: "{{ 'Server ' ~ patch_limit if (patch_limit | default('')) else 'Woche ' ~ patch_week }} gestartet"
+        notify_body: "Gäste: {{ patch_limit if (patch_limit | default('')) else groups[('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week)))] | default([]) | join(', ') }}"
 
 - name: "Patch-Woche {{ patch_week }} – Gäste aktualisieren"
   hosts: "{{ ('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week))) ~ ':!windows' ~ ((':&' ~ patch_limit) if (patch_limit | default('') | length > 0) else '') }}"
@@ -539,5 +539,5 @@
     - name: Abschlussmeldung
       ansible.builtin.include_tasks: ../tasks/notify.yml
       vars:
-        notify_subject: "Woche {{ patch_week }} abgeschlossen"
+        notify_subject: "{{ 'Server ' ~ patch_limit if (patch_limit | default('')) else 'Woche ' ~ patch_week }} abgeschlossen"
         notify_body: "{{ _summary | join('\n') }}"

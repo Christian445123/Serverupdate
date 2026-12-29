@@ -89,17 +89,24 @@ def check(host, port, server):
 
 
 def main():
-    tg = targets()
+    """Mit „--only NAME“ nur die Zertifikate dieses Servers prüfen, alle anderen behalten ihren Stand."""
+    only = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--only" else None
+    tg, old = targets(), read_json(OUT, {})
+    keep = []
+    if only and old.get("certs"):
+        keep = [c for c in old["certs"] if c.get("server") != only and (c.get("host"), c.get("port")) in tg]
+        tg = {k: s for k, s in tg.items() if s == only}
     with concurrent.futures.ThreadPoolExecutor(8) as ex:
         res = list(ex.map(lambda t: check(t[0][0], t[0][1], t[1]), tg.items()))
+    checked, res = res, res + keep
     res.sort(key=lambda r: (r.get("days", 99999), r["host"]))
     os.makedirs(STATUS, exist_ok=True)
     tmp = f"{OUT}.{os.getpid()}.tmp"
     with open(tmp, "w") as f:
-        json.dump({"generated": datetime.datetime.now().isoformat(timespec="seconds"), "certs": res}, f, indent=1, ensure_ascii=False)
+        json.dump({"generated": old["generated"] if keep and old.get("generated") else datetime.datetime.now().isoformat(timespec="seconds"), "certs": res}, f, indent=1, ensure_ascii=False)
     os.chmod(tmp, 0o644)
     os.replace(tmp, OUT)
-    for r in res:
+    for r in checked:
         print(f"[certs] {r['host']}:{r['port']} " + (f"Fehler: {r['error']}" if r.get("error") else f"noch {r['days']} Tage"))
     return 0
 

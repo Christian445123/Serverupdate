@@ -154,6 +154,9 @@ tr.grp td{background:var(--card2);color:var(--mut);font-size:12px;font-weight:60
 .form input[type=text],.form input[type=password],.form input[type=number],.form select{width:100%;max-width:520px}
 input[type=password],input[type=number]{font:inherit;background:var(--bg);color:var(--txt);border:1px solid var(--line2);border-radius:9px;padding:7px 10px;outline:none}
 .hint{font-size:12px;color:var(--dim);grid-column:2}
+.steps{margin:0;padding-left:18px;max-width:600px;line-height:1.55}.steps li+li{margin-top:8px}.form label.pu{align-self:start}
+.copy{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px}.copy code{font-size:13px;overflow-wrap:anywhere}
+.ask{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 #rbStop{margin-left:6px}
 textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:var(--txt);border:1px solid var(--line2);border-radius:9px;padding:8px 10px;outline:none;width:100%;max-width:520px;min-height:84px;resize:vertical}
 /* Schwachstellen: Erklärung, Verlauf, Zustand */
@@ -178,7 +181,7 @@ details.tbl summary{cursor:pointer;color:var(--mut);font-size:12.5px}
 .tip{position:fixed;z-index:60;pointer-events:none;background:var(--card2);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font-size:12.5px;box-shadow:var(--shadow);white-space:nowrap}
 .tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
 .ro [data-upd],.ro .dots,.ro #save,.ro #discard,.ro #rbStop,.ro nav a[data-t=settings],.ro nav a[data-t=run],.ro #snRead,.ro #snClean,.ro #vuRun,.ro #vuGb,.ro [data-patch],.ro [data-rb],.ro #rf{display:none!important}
-@media(max-width:800px){.form{grid-template-columns:minmax(0,1fr)}.form>*{min-width:0}.seg{max-width:100%;overflow-x:auto}}
+@media(max-width:800px){.form{grid-template-columns:minmax(0,1fr)}.form>*{min-width:0;grid-column:1}.seg{max-width:100%;overflow-x:auto}}
 </style></head><body>
 <div class="app">
 <aside>
@@ -347,48 +350,45 @@ details.tbl summary{cursor:pointer;color:var(--mut);font-size:12.5px}
 <!-- Einstellungen -->
 <section id="s-settings" hidden>
  <div class="head"><div><h1>Einstellungen</h1><p>Gilt ab dem nächsten Lauf.</p></div></div>
- <div class="card"><div class="ch"><h2>Benachrichtigung</h2><span id="nState"></span></div><div class="cb form">
-  <label for="nUrl">Webhook-URL</label><input type="text" id="nUrl" placeholder="https://discord.com/api/webhooks/…" autocomplete="off">
-  <div class="hint" id="nUrlHint">Discord: Servereinstellungen → Integrationen → Webhooks → URL kopieren. Leer lassen und speichern = aus.</div>
-  <div class="hint" id="nApp" hidden>Ziele (Discord, Telegram, Mail, Pushover …) trägst du in Apprise ein: <a id="nAppLink" target="_blank">Apprise öffnen ↗</a>, Konfiguration <code>patch</code>, Login <code>admin</code> + <code>APPRISE_PASSWORD</code> aus <code>/opt/ansible-ui/.env</code>. fail2ban meldet Sperren ebenfalls dorthin.</div>
-  <label for="nFmt">Dienst</label><select id="nFmt"><option value="apprise">Apprise (Container in der VM, empfohlen)</option><option value="discord">Discord direkt</option><option value="text">ntfy / Gotify</option><option value="json">Slack / Mattermost</option></select>
+ <div class="card"><div class="ch"><h2>Meldungen zu Update-Läufen</h2></div><div class="cb form">
   <label for="nOn">Wann melden</label><select id="nOn"><option value="error">nur bei Fehlern und Abbruch</option><option value="always">bei jedem Lauf (mit Zusammenfassung)</option><option value="never">nie</option></select>
-  <span></span><div style="display:flex;gap:8px"><button id="nSave">Speichern</button><button class="ghost" id="nTest">Testnachricht senden</button></div>
+  <div class="hint">Meldungen kommen per Push und per E-Mail, je nachdem was unten eingerichtet ist. Kritische Meldungen gehen immer über beide Wege.</div>
+  <span></span><div><button id="nSave">Speichern</button></div>
  </div></div>
- <div class="card" style="margin-top:16px"><div class="ch"><h2>E-Mail-Benachrichtigung</h2><span id="emState"></span></div><div class="cb form">
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>E-Mail</h2><span id="emState"></span></div><div class="cb form">
   <label for="emSmtp">SMTP-Server / Port</label><div style="display:flex;gap:8px;max-width:520px"><input type="text" id="emSmtp" placeholder="z. B. smtp.gmail.com, mail.deinedomain.at" style="flex:1" autocomplete="off"><input type="number" id="emPort" placeholder="587" style="width:100px"></div>
   <div class="hint">Port 587 = STARTTLS (Standard), 465 = SSL.</div>
   <label for="emUser">SMTP-Benutzer</label><input type="text" id="emUser" placeholder="leer = Absender-Adresse" autocomplete="off">
   <label for="emPw">SMTP-Passwort</label><input type="password" id="emPw" autocomplete="new-password" placeholder="bei Gmail: App-Passwort">
   <label for="emAcc">Absender</label><input type="text" id="emAcc" placeholder="z. B. patch@deinedomain.at" autocomplete="off">
   <label for="emTo">Empfänger</label><input type="text" id="emTo" placeholder="leer = an den Absender; mehrere mit Komma">
-  <div class="hint">Mail kommt bei Fehlern, Abbrüchen, hängenden Updates, abgestürzten Diensten und fail2ban-Sperren (versendet über den Apprise-Container, das Passwort liegt nur dort).</div>
-  <span></span><div style="display:flex;gap:8px"><button id="emSave">E-Mail speichern</button><button class="ghost" id="emTest">Test-Mail senden</button><button class="ghost" id="emDel" hidden>E-Mail entfernen</button></div>
+  <div class="hint">Die VM schickt die Mails direkt an deinen Mailserver. Das Passwort bleibt in der VM.</div>
+  <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="emSave">E-Mail speichern</button><button class="ghost" id="emTest" hidden>Test-Mail senden</button><button class="ghost" id="emDel" hidden>E-Mail entfernen</button></div>
  </div></div>
- <div class="card" style="margin-top:16px"><div class="ch"><h2>Push aufs iPhone (Bark)</h2><span id="puState"></span></div><div class="cb form">
-  <label for="puKey">Geräteschlüssel</label><input type="text" id="puKey" placeholder="Schlüssel oder ganze Adresse aus der App" autocomplete="off">
-  <label for="puSrv">Server</label><input type="text" id="puSrv" placeholder="https://api.day.app" autocomplete="off">
-  <div class="hint">App <b>Bark</b> aus dem App Store öffnen und die angezeigte Adresse <code>https://api.day.app/SCHLÜSSEL/…</code> hier einfügen. Meldungen kommen leise an, also ohne Ton, auch unterwegs. Server leer lassen, wenn du keinen eigenen betreibst.</div>
-  <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="puSave">Push speichern</button><button class="ghost" id="puTest">Test-Push senden</button><button class="ghost" id="puDel" hidden>Push entfernen</button></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Push aufs iPhone (im Heimnetz)</h2><span id="puState"></span></div><div class="cb form">
+  <label for="puOn">Push</label><select id="puOn"><option value="1">an</option><option value="0">aus</option></select>
+  <label for="puSound">Ton</label><select id="puSound"><option value="0">leise, ohne Ton</option><option value="1">mit Ton</option></select>
+  <label class="pu">Einrichtung</label><ol class="pu steps">
+   <li>Am iPhone die kostenlose App <b>ntfy</b> aus dem App Store installieren und Mitteilungen erlauben.</li>
+   <li>In der App auf <b>+</b> tippen und als Topic eintragen:<div class="copy"><code id="puTopic"></code><button class="ghost sm" data-copy="puTopic">Kopieren</button></div></li>
+   <li><b>Use another server</b> einschalten und als Adresse eintragen:<div class="copy"><code id="puUrl"></code><button class="ghost sm" data-copy="puUrl">Kopieren</button></div></li>
+   <li>Mit <b>Subscribe</b> abschließen und hier einen Test-Push senden.</li></ol>
+  <div class="hint pu">Den Text der Meldung holt das iPhone direkt aus dieser VM. Unterwegs steht deshalb nur „New message“ da, den Text bekommst du dann per E-Mail. Der Topic-Name ist wie ein Passwort: Wer ihn kennt, kann im Heimnetz mitlesen.</div>
+  <span class="pu"></span><div class="pu" style="display:flex;gap:8px;flex-wrap:wrap"><button id="puTest">Test-Push senden</button><button class="ghost" id="puNew">Neuen Topic-Namen erzeugen</button></div>
+  <span id="puAskL" hidden></span><div id="puAsk" class="ask" hidden><span>Ist die Nachricht am iPhone angekommen?</span><button class="sm" id="puYes">Ja, angekommen</button><button class="ghost sm" id="puNo">Nein</button></div>
 </div></div>
 <div class="card" style="margin-top:16px"><div class="ch"><h2>Warnungen und Monatsbericht</h2></div><div class="cb form">
   <label for="waOn">Neue kritische Lücken</label><select id="waOn"><option value="kritisch">alle kritischen und aktiv ausgenutzten sofort melden</option><option value="kev">nur aktiv ausgenutzte sofort melden</option><option value="off">nicht melden</option></select>
-  <div class="hint">Kommt als leiser Push und per E-Mail, je nachdem was oben eingerichtet ist. Jede Lücke wird einmal gemeldet.</div>
+  <div class="hint">Kommt per Push und per E-Mail, je nachdem was oben eingerichtet ist. Jede Lücke wird einmal gemeldet.</div>
   <label for="waDisk">Speicherplatz ab (%)</label><input type="number" id="waDisk" min="0" max="99" style="width:110px">
   <label for="waCert">Zertifikat, Tage vorher</label><input type="number" id="waCert" min="0" max="60" style="width:110px">
   <div class="hint">0 = keine Warnung. Zertifikate werden zusätzlich 3 Tage vorher und beim Ablauf gemeldet.</div>
   <label for="waHosts">Weitere Domains</label><textarea id="waHosts" placeholder="www.example.org&#10;cloud.example.org:8443"></textarea>
   <div class="hint">Eine pro Zeile. Die Websites aus „Live vom Server“ sind automatisch dabei.</div>
-  <label for="waRep">Monatsbericht</label><select id="waRep"><option value="email">am 1. um 08:00 per E-Mail</option><option value="push">am 1. um 08:00 an Push und andere Ziele</option><option value="all">am 1. um 08:00 an alle Ziele</option><option value="off">aus</option></select>
+  <label for="waRep">Monatsbericht</label><select id="waRep"><option value="email">am 1. um 08:00 per E-Mail</option><option value="push">am 1. um 08:00 per Push</option><option value="all">am 1. um 08:00 per Push und E-Mail</option><option value="off">aus</option></select>
   <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="waSave">Speichern</button></div>
   <label for="waMon">Bericht jetzt</label><div style="display:flex;gap:8px;flex-wrap:wrap"><select id="waMon" style="width:200px"></select><button class="ghost" id="waView">Ansehen</button><button class="ghost" id="waSend">Senden</button></div>
 </div></div>
-<div class="card" style="margin-top:16px" id="apCard"><div class="ch"><h2>Apprise-Ziele</h2><span id="apState"></span></div><div class="cb form">
-  <label>Aktuell</label><div id="apList" class="mut">–</div>
-  <label for="apUrls">Neue Ziele</label><textarea id="apUrls" placeholder="discord://WEBHOOK_ID/WEBHOOK_TOKEN&#10;tgram://BOT_TOKEN/CHAT_ID&#10;mailtos://user:passwort@gmail.com"></textarea>
-  <div class="hint">Eine Adresse pro Zeile. Speichern <b>ersetzt</b> alle bisherigen Ziele außer E-Mail und Push. Discord-Webhook <code>https://discord.com/api/webhooks/123/abc</code> wird zu <code>discord://123/abc</code>. Alle Dienste: <a href="https://appriseit.com/services/" target="_blank">appriseit.com/services ↗</a>. Hierhin gehen Patch-Fehler, Abbrüche, abgestürzte Dienste und fail2ban-Sperren.</div>
-  <span></span><div style="display:flex;gap:8px"><button id="apSave">Ziele speichern</button><button class="ghost" id="apTest">Testnachricht senden</button></div>
- </div></div>
  <div class="card" style="margin-top:16px"><div class="ch"><h2>Snapshots</h2></div><div class="cb form">
   <label for="sRet">Aufbewahrung (Tage)</label><input type="number" id="sRet" min="1" max="90" style="width:110px">
   <div class="hint">Ältere Pre-Update-Snapshots löscht der Aufräum-Lauf (So 03:00). Snapshots belegen Speicher auf dem Proxmox-Storage.</div>
@@ -479,7 +479,7 @@ async function loadOverview(force){
  $('#attn').innerHTML=at.map(x=>`<div class="li"><div><div class="name">${esc(x.name)}</div><div class="sub">${esc(x.ip||'')}</div></div><div style="margin-left:auto;display:flex;gap:6px">${!x.key_ok&&x.mode!=='never'?'<span class="pill p-err">SSH-Key fehlt</span>':''}${x.last&&x.last.status!=='ok'?'<span class="pill p-err">letzter Lauf fehlgeschlagen</span>':''}${x.last&&x.last.reboot==='pending'?'<span class="pill p-warn">Neustart offen</span>':''}${svcMiss(x).length?`<span class="pill p-err">${svcMiss(x).length} läuft nicht mehr</span><button class="ghost sm" data-svc="${esc(x.name)}">Ansehen</button>`:''}${x.last&&x.last.reboot==='pending'&&x.mode!=='4'?`<button class="ghost sm" data-reboot="${esc(x.name)}">Jetzt neu starten</button>`:''}${x.mode!=='4'?`<button class="dots" data-menu="${esc(x.name)}" title="Aktionen">⋯</button>`:''}</div></div>`).join('')+healthAttn()||'<div class="empty">✓ Alles in Ordnung</div>';renderHealth();
  $$('#attn [data-svc]').forEach(b=>b.onclick=()=>svcDialog(b.dataset.svc));bindMenus('#attn');$$('#attn [data-reboot]').forEach(b=>b.onclick=()=>srvAction('reboot',b.dataset.reboot));
  const ne=(s.error||0)+(s.services_missing||0);$('#navErr').hidden=!ne;$('#navErr').textContent=ne||'';
- const al=[];if(OV.email_ready===false)al.push('keine E-Mail');if(OV.push_ready===false)al.push('kein Push');if(OV.email_ready===null)al.push('Apprise nicht erreichbar');
+ const al=[];if(OV.email_ready===false)al.push('keine E-Mail');if(OV.push_ready===false&&!OV.push_off)al.push('kein Push');
  $('#alertBanner').hidden=!al.length;$('#alertTxt').textContent=al.join(' und ');
  $('#freezeBanner').hidden=!s.paused;$('#pause').checked=!!s.paused;
  $('#gen').textContent=OV.generated?new Date(OV.generated).toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'}):'';
@@ -700,42 +700,34 @@ $('#snClean').onclick=async()=>{if(!await ask('Alte Snapshots löschen?','Alle P
 
 /* ---------- Einstellungen ---------- */
 async function loadSettings(){let d;try{d=await api('api/settings')}catch(e){toast(e.message,1);return}
- $('#nUrl').value='';$('#nUrl').placeholder=d.notify_url_set?d.notify_url_masked+'  (gespeichert – nur zum Ändern neu eintragen)':'https://discord.com/api/webhooks/…';
- $('#nFmt').value=d.notify_format||'discord';APPURL=d.apprise_url;fmtHint();$('#nOn').value=d.notify_on||'error';$('#sRet').value=d.snapshot_retention_days||7;const w=d.warnings||{};$('#waOn').value=w.alert_on||'kritisch';$('#waDisk').value=w.disk_warn_pct??90;$('#waCert').value=w.cert_warn_days??14;$('#waHosts').value=(w.cert_hosts||[]).join('\n');$('#waRep').value=w.report_monthly===false?'off':w.report_channel||'email';
- $('#nState').innerHTML=d.notify_url_set&&d.notify_on!=='never'?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#nState').dataset.set=d.notify_url_set?'1':''}
-let APPURL='';$('#nAppLink').href=`http://${location.hostname}:8000/cfg/patch`;
-function fmtHint(){const a=$('#nFmt').value==='apprise';$('#nApp').hidden=!a;if(a&&!$('#nUrl').value&&!$('#nState').dataset.set)$('#nUrl').value=APPURL;
- $('#nUrlHint').textContent=a?'Für Apprise bleibt die Adresse normalerweise so: '+APPURL:'Discord: Servereinstellungen → Integrationen → Webhooks → URL kopieren. Leer lassen und speichern = aus.'}
-$('#nFmt').onchange=()=>{if($('#nFmt').value==='apprise'&&!$('#nUrl').value)$('#nUrl').value=APPURL;fmtHint()};
-async function loadApprise(){let d;try{d=await api('api/apprise')}catch(e){d={ok:false,error:e.message,targets:[]}}
- $('#apState').innerHTML=!d.ok?'<span class="pill p-err">nicht erreichbar</span>':d.targets.length?`<span class="pill p-ok">${d.targets.length} Ziel(e)</span>`:'<span class="pill p-warn">kein Ziel</span>';
- const em=d.email;$('#emState').innerHTML=em?`<span class="pill p-ok">aktiv · an ${esc(em.to)}</span>`:'<span class="pill p-mut">aus</span>';$('#emDel').hidden=!em;
-if(em&&!$('#emAcc').value){$('#emAcc').value=em.account;$('#emUser').value=em.user===em.account?'':em.user;$('#emTo').value=em.to;$('#emSmtp').value=em.smtp||'';$('#emPort').value=em.port||'';$('#emPw').placeholder='gespeichert – nur zum Ändern neu eingeben'}
- const pu=d.push;$('#puState').innerHTML=pu?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#puDel').hidden=!pu;if(pu&&!$('#puKey').value){$('#puKey').value=pu.key;$('#puSrv').value=pu.server==='https://api.day.app'?'':pu.server}
- $('#apList').innerHTML=!d.ok?`<span style="color:var(--err)">${esc(d.error)}</span>`:d.targets.length?d.targets.map(t=>`<code>${esc(t)}</code>`).join(' '):'Noch kein Ziel – es kommen noch keine Meldungen an.'}
-$('#apUrls').oninput=()=>{$('#apUrls').value=$('#apUrls').value.replace(/https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/(\d+)\/([\w-]+)/g,'discord://$1/$2')};
-$('#apSave').onclick=async()=>{const v=$('#apUrls').value.trim();
- if(!v&&!await ask('Alle Ziele löschen?','Das Feld ist leer. Dann werden keine Meldungen mehr verschickt.','Löschen',true))return;
- try{await post('api/apprise',{urls:v});$('#apUrls').value='';toast('Apprise-Ziele gespeichert');loadApprise()}catch(e){toast(e.message,1)}};
-$('#apTest').onclick=()=>$('#nTest').click();$('#emTest').onclick=()=>$('#nTest').click();
-$('#emSave').onclick=async()=>{const b={account:$('#emAcc').value.trim(),user:$('#emUser').value.trim(),password:$('#emPw').value,keep_password:!$('#emPw').value,to:$('#emTo').value.trim(),smtp:$('#emSmtp').value.trim(),port:$('#emPort').value.trim()};
- if(!b.smtp||!b.account){toast('SMTP-Server und Absender ausfüllen',1);return}
- try{await post('api/email',b);$('#emPw').value='';toast('E-Mail gespeichert – jetzt „Test-Mail senden“');
-  const s=await api('api/settings');if(s.notify_format!=='apprise'||!s.notify_url_set){await post('api/settings',{notify_format:'apprise',notify_webhook_url:s.apprise_url});loadSettings()}
-  loadApprise()}catch(e){toast(e.message,1)}};
-$('#emDel').onclick=async()=>{if(!await ask('E-Mail-Benachrichtigung entfernen?','Es werden keine Mails mehr verschickt. Andere Apprise-Ziele bleiben.','Entfernen',true))return;
- try{await post('api/email',{account:''});['#emAcc','#emUser','#emTo','#emSmtp','#emPort'].forEach(x=>$(x).value='');toast('E-Mail entfernt');loadApprise()}catch(e){toast(e.message,1)}};
-$('#nSave').onclick=async()=>{const b={notify_format:$('#nFmt').value,notify_on:$('#nOn').value};const u=$('#nUrl').value.trim();
- if(u)b.notify_webhook_url=u;else if($('#nState').dataset.set&&await ask('Benachrichtigung ausschalten?','Das Feld ist leer. Soll die gespeicherte Webhook-URL entfernt werden? (Abbrechen = URL behalten)','URL entfernen',true))b.notify_webhook_url='';
- try{await post('api/settings',b);toast('Gespeichert');loadSettings()}catch(e){toast(e.message,1)}};
-$('#nTest').onclick=async()=>{const b=$('#nTest');b.disabled=true;b.innerHTML='<span class="spin"></span> Sende …';
- try{await post('api/notify-test',{notify_webhook_url:$('#nUrl').value.trim(),notify_format:$('#nFmt').value});toast('Testnachricht gesendet – bitte im Kanal prüfen')}catch(e){toast('Fehlgeschlagen: '+e.message,1)}
- finally{b.disabled=false;b.textContent='Testnachricht senden'}};
-async function useApprise(){const s=await api('api/settings');if(s.notify_format!=='apprise'||!s.notify_url_set){await post('api/settings',{notify_format:'apprise',notify_webhook_url:s.apprise_url});loadSettings()}}
-$('#puSave').onclick=async()=>{const k=$('#puKey').value.trim();if(!k){toast('Geräteschlüssel aus der App Bark einfügen',1);return}
- try{await post('api/push',{key:k,server:$('#puSrv').value.trim()});await useApprise();$('#puKey').value=$('#puSrv').value='';toast('Push gespeichert – jetzt „Test-Push senden“');loadApprise()}catch(e){toast(e.message,1)}};
-$('#puTest').onclick=async()=>{const b=$('#puTest');b.disabled=true;try{await post('api/push-test');toast('Test-Push gesendet')}catch(e){toast(e.message,1)}finally{b.disabled=false}};
-$('#puDel').onclick=async()=>{if(!await ask('Push entfernen?','Es kommen keine Push-Nachrichten mehr aufs iPhone. E-Mail bleibt.','Entfernen',true))return;try{await post('api/push',{key:''});$('#puKey').value=$('#puSrv').value='';toast('Push entfernt');loadApprise()}catch(e){toast(e.message,1)}};
+ $('#nOn').value=d.notify_on||'error';$('#sRet').value=d.snapshot_retention_days||7;const w=d.warnings||{};$('#waOn').value=w.alert_on||'kritisch';$('#waDisk').value=w.disk_warn_pct??90;$('#waCert').value=w.cert_warn_days??14;$('#waHosts').value=(w.cert_hosts||[]).join('\n');$('#waRep').value=w.report_monthly===false?'off':w.report_channel||'email'}
+async function loadNotify(){let d;try{d=await api('api/notify')}catch(e){toast(e.message,1);return}
+ const em=d.email,pu=d.push;
+ $('#emState').innerHTML=em?`<span class="pill p-ok">aktiv · an ${esc(em.to)}</span>`:'<span class="pill p-warn">nicht eingerichtet</span>';$('#emDel').hidden=$('#emTest').hidden=!em;
+ if(em&&!$('#emAcc').value){$('#emAcc').value=em.account;$('#emUser').value=em.user===em.account?'':em.user;$('#emTo').value=em.to;$('#emSmtp').value=em.smtp||'';$('#emPort').value=em.port||''}
+ $('#emPw').placeholder=em?'gespeichert, nur zum Ändern neu eingeben':'bei Gmail: App-Passwort';
+ const on=!!(pu&&pu.enabled);$('#puState').innerHTML=!on?'<span class="pill p-mut">aus</span>':pu.confirmed?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-warn">am iPhone einrichten</span>';
+ $('#puOn').value=on?'1':'0';$('#puSound').value=pu&&pu.sound?'1':'0';$$('.pu').forEach(x=>x.hidden=!on);if(!on)puAsk(false);
+ $('#puTopic').textContent=pu?pu.topic:'';$('#puUrl').textContent=pu?pu.url:''}
+const puAsk=on=>{$('#puAsk').hidden=$('#puAskL').hidden=!on};
+async function busy(b,f){b.disabled=true;try{await f()}catch(e){toast(e.message,1)}finally{b.disabled=false}}
+$('#nSave').onclick=e=>busy(e.target,async()=>{await post('api/settings',{notify_on:$('#nOn').value});toast('Gespeichert')});
+$('#emSave').onclick=e=>busy(e.target,async()=>{const b={account:$('#emAcc').value.trim(),user:$('#emUser').value.trim(),password:$('#emPw').value,keep_password:!$('#emPw').value,to:$('#emTo').value.trim(),smtp:$('#emSmtp').value.trim(),port:$('#emPort').value.trim()};
+ if(!b.smtp||!b.account)throw Error('SMTP-Server und Absender ausfüllen');
+ await post('api/email',b);$('#emPw').value='';toast('E-Mail gespeichert, jetzt „Test-Mail senden“');loadNotify()});
+$('#emTest').onclick=e=>busy(e.target,async()=>{await post('api/email-test',{});toast('Test-Mail gesendet, bitte im Postfach nachsehen')});
+$('#emDel').onclick=async()=>{if(!await ask('E-Mail entfernen?','Es werden keine Mails mehr verschickt. Unterwegs erfährst du dann nicht, was passiert ist.','Entfernen',true))return;
+ try{await post('api/email',{account:''});['#emAcc','#emUser','#emTo','#emSmtp','#emPort'].forEach(x=>$(x).value='');toast('E-Mail entfernt');loadNotify()}catch(e){toast(e.message,1)}};
+$('#puOn').onchange=e=>busy(e.target,async()=>{await post('api/push',{enabled:e.target.value==='1'});toast(e.target.value==='1'?'Push eingeschaltet':'Push ausgeschaltet');loadNotify()});
+$('#puSound').onchange=e=>busy(e.target,async()=>{await post('api/push',{sound:e.target.value==='1'});toast('Gespeichert')});
+$('#puTest').onclick=e=>busy(e.target,async()=>{await post('api/push-test',{});toast('Test-Push gesendet');puAsk(true)});
+$('#puYes').onclick=e=>busy(e.target,async()=>{await post('api/push',{confirmed:true});puAsk(false);toast('Push ist eingerichtet');loadNotify()});
+$('#puNo').onclick=e=>busy(e.target,async()=>{await post('api/push',{confirmed:false});puAsk(false);toast('Bitte Topic und Adresse in der App vergleichen, das iPhone muss im Heimnetz sein und Mitteilungen erlauben.',1);loadNotify()});
+$('#puNew').onclick=async()=>{if(!await ask('Neuen Topic-Namen erzeugen?','Das iPhone bekommt erst wieder Push, wenn du dort den neuen Namen einträgst.','Erzeugen'))return;
+ busy($('#puNew'),async()=>{await post('api/push',{renew:true});toast('Neuer Topic-Name erzeugt');loadNotify()})};
+// Zwischenablage gibt es im Browser nur über https, sonst wird der Text markiert und kopiert
+$$('[data-copy]').forEach(b=>b.onclick=()=>{const r=document.createRange(),g=getSelection();r.selectNodeContents($('#'+b.dataset.copy));g.removeAllRanges();g.addRange(r);
+ let ok=false;try{ok=document.execCommand('copy')}catch(e){}toast(ok?'Kopiert':'Markiert, bitte mit Strg+C kopieren')});
 for(let i=1;i>=0;i--){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-i);$('#waMon').add(new Option(d.toLocaleDateString('de-AT',{month:'long',year:'numeric'})+(i?'':' (bis heute)'),ym(d)))}
 $('#waView').onclick=()=>window.open('api/report?month='+$('#waMon').value,'_blank');
 $('#waSend').onclick=async()=>{const b=$('#waSend');b.disabled=true;try{await post('api/report-send',{month:$('#waMon').value});toast('Bericht gesendet')}catch(e){toast(e.message,1)}finally{b.disabled=false}};
@@ -998,7 +990,7 @@ $('#gbPush').onclick=async()=>{try{await post('api/settings',gbBody());await pos
 /* ---------- Navigation ---------- */
 function tab(){const t=(location.hash||'#overview').slice(1);const T=['overview','servers','vulns','plan','run','live','hist','stats','snaps','settings'];const ok=T.includes(t)?t:'overview';
  for(const x of T)$('#s-'+x).hidden=x!==ok;$$('nav a').forEach(a=>a.classList.toggle('on',a.dataset.t===ok));
- if(ok==='overview')loadOverview();if(ok==='servers'&&!rows.length)loadServers();if(ok==='run'&&!rows.length)loadServers();poll();if(ok==='hist')hist();if(ok==='plan')loadCal();if(ok==='snaps')loadSnaps();if(ok==='settings'){loadSettings();loadApprise();loadSelfUpd();loadGb()}if(ok==='stats')loadStats();if(ok==='vulns')loadVulns();if(ok==='live')lvFill().then(lvPoll)}
+ if(ok==='overview')loadOverview();if(ok==='servers'&&!rows.length)loadServers();if(ok==='run'&&!rows.length)loadServers();poll();if(ok==='hist')hist();if(ok==='plan')loadCal();if(ok==='snaps')loadSnaps();if(ok==='settings'){loadSettings();loadNotify();loadSelfUpd();loadGb()}if(ok==='stats')loadStats();if(ok==='vulns')loadVulns();if(ok==='live')lvFill().then(lvPoll)}
 window.onhashchange=tab;tab();poll();loadScan();
 setInterval(()=>{if(!document.hidden)poll()},5000);
 setInterval(()=>{if(!document.hidden&&$('#s-overview').hidden===false)loadOverview()},60000);

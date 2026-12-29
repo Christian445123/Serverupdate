@@ -12,7 +12,7 @@ systemctl is-enabled -q ansible-patch.timer 2>/dev/null && ok "Zeitplan aktiv" |
 [[ -f "$A/PAUSE" ]] && warn "Change-Freeze aktiv ($A/PAUSE)" || ok "Kein Change-Freeze"
 USE=$(df --output=pcent / | tail -1 | tr -dc 0-9)
 [[ $USE -lt 90 ]] && ok "Speicher: ${USE}% belegt" || bad "Speicher: ${USE}% belegt"
-curl -fsS -m 5 -o /dev/null http://127.0.0.1:8000/status && ok "Apprise erreichbar" || warn "Apprise (Port 8000) antwortet nicht – keine Benachrichtigungen"
+curl -fsS -m 5 -o /dev/null http://127.0.0.1:2586/v1/health && ok "Push-Dienst (ntfy) erreichbar" || warn "Push-Dienst ntfy (Port 2586) antwortet nicht – keine Push-Meldungen"
 ls -1 /var/backups/ansible-patch/backup_*.tar.gz >/dev/null 2>&1 && ok "Sicherung vorhanden" || warn "Noch keine Sicherung (patchweek --backup)"
 
 if python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("greenbone_enabled") else 1)' "$A/settings.json" 2>/dev/null; then

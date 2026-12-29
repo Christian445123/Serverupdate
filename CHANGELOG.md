@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.0 – 2026-12-29
+
+- **Meldungen nur noch per Push und E-Mail:** Apprise, Bark, Discord und andere Webhooks sind entfernt. Der Apprise-Container wird beim Update gelöscht, das eingerichtete E-Mail-Konto vorher übernommen
+- **E-Mail direkt:** Die VM sendet selbst über deinen Mailserver (STARTTLS oder SSL), mit eigenem Test und verständlichen Fehlermeldungen
+- **Push im Heimnetz:** eigener ntfy-Dienst in der VM (Port 2586), Einrichtung unter Einstellungen → Push aufs iPhone, wahlweise ohne oder mit Ton. Unterwegs zeigt das iPhone nur „New message“, der Text kommt dann per E-Mail
+- **Ein Server gepatcht heißt nur dieser Server:** Bei „Jetzt patchen“ und „Jetzt updaten“ werden andere Server weder gesucht noch geprüft. Nur die Schwachstellen dieses Servers werden neu bewertet, alle anderen behalten ihren Stand
+- Nach einem Greenbone-Scan liest das Panel nur noch die Scan-Ergebnisse neu ein und fragt nicht mehr alle Server ab (`patchweek --vulns-reread`)
+- Fix: In den Einstellungen überlagerten sich am Handy Beschriftungen und Felder
+
 ## 1.8.0 – 2026-12-29
 
 - **„Jetzt patchen“ behebt genau die gefundenen Schwachstellen:** installiert nur die Updates, die auf diesem Server Lücken schließen. Alle übrigen Updates bleiben für die nächste Welle

@@ -1,4 +1,4 @@
-"""Tests für Erklärungen, Sofort-Meldungen, Monatsbericht und Apprise-Ziele.  Aufruf: python -m unittest discover tests"""
+"""Tests für Erklärungen, Sofort-Meldungen, Monatsbericht, Push, E-Mail und Einzelserver-Prüfung.  Aufruf: python -m unittest discover tests"""
 import importlib.util
 import json
 import os
@@ -98,36 +98,115 @@ class Meldungen(unittest.TestCase):
         self.assertEqual([self.run_with(pct=91, days=d) for d in (14, 13, 3, 2, -1, -2)], [1, 0, 1, 0, 1, 0])
 
 
-class Ziele(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        os.environ["ANSIBLE_DIR"] = os.path.dirname(SCRIPTS)
-        cls.web = load("webadmin", "webadmin.py")
+class Meldewege(unittest.TestCase):
+    MAIL = {"account": "p@example.org", "user": "p@example.org", "password": "s+/x", "to": "a@b.org,c@d.org", "smtp": "mail.example.org", "port": "587"}
 
-    def test_mail_umgeschrieben_von_apprise(self):
-        m = {"account": "p@example.org", "user": "p@example.org", "password": "s+/x", "to": "a@b.org,c@d.org", "smtp": "mail.example.org", "port": "587"}
-        self.assertEqual(self.web.mail_parse(self.web.mail_url(m)), m)
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        with mock.patch.dict(os.environ, ANSIBLE_DIR=self.dir.name, ANSIBLE_UI_DIR=self.dir.name):
+            self.n = load("notify", "notify.py")
+        for name, val in (("chown", None), ):
+            p = mock.patch.object(self.n.os, name, lambda *a: val)
+            p.start()
+            self.addCleanup(p.stop)
+        self.n.vm_ip = lambda: "192.0.2.10"
+
+    def apprise(self, text):
+        os.makedirs(os.path.join(self.dir.name, "apprise", "config"), exist_ok=True)
+        with open(os.path.join(self.dir.name, "apprise", "config", "patch.cfg"), "w") as f:
+            f.write(text)
+
+    def test_konto_aus_apprise(self):
+        neu = "mailtos://example.org:587?user=p%40example.org&pass=s%2B%2Fx&smtp=mail.example.org&mode=starttls&from=Patch-Management%20%3Cp%40example.org%3E&to=a%40b.org,c%40d.org"
         alt = "mailtos://p:s%2B%2Fx@example.org:587/a%40b.org/c%40d.org?smtp=mail.example.org&mode=starttls&from=Patch-Management"
-        self.assertEqual(self.web.mail_parse(alt), m)
-        self.assertIsNone(self.web.mail_parse("mailtos://user:pw@gmail.com"))
+        for url in (neu, alt):
+            self.apprise(f"discord://1/2\n{url}\nbarks://api.day.app/x/")
+            s = {"notify_webhook_url": "http://x", "notify_format": "apprise"}
+            self.assertEqual(self.n.migrate(s), "ok")
+            self.assertEqual(s, {"notify_mail": self.MAIL})
 
-    def test_mail_reparatur_nach_start(self):
-        alt = "mailtos://p:s%2B%2Fx@example.org:587/?smtp=mail.example.org&mode=starttls&from=Patch-Management"
-        store = []
-        with mock.patch.object(self.web, "_apprise_store", store.append):
-            for urls in ([alt, "discord://1/2"], [self.web.mail_url(self.web.mail_parse(alt))], ["mailtos://u:p@gmail.com"], []):
-                with mock.patch.object(self.web, "_apprise_urls", lambda: urls):
-                    self.web.apprise_repair(1, 0)
-        self.assertEqual(store, [[alt, "discord://1/2"]])       # nur die gekürzte Form
-        m = self.web.mail_parse(alt)
-        self.assertEqual((m["user"], m["to"], m["password"]), ("p@example.org", "p@example.org", "s+/x"))
+    def test_fremdes_mailziel_bleibt_liegen(self):
+        self.apprise("mailtos://user:pw@gmail.com")
+        self.assertEqual(self.n.migrate({}), "keep")
+        self.assertEqual(self.n.migrate({"notify_mail": self.MAIL}), "ok")      # im Panel neu eingetragen
+        self.apprise("discord://1/2")
+        self.assertEqual(self.n.migrate({}), "ok")
 
-    def test_push_leise_und_email_bleibt(self):
-        store = []
-        with mock.patch.object(self.web, "_apprise_urls", lambda: ["discord://1/2", "barks://api.day.app/altalt1/"]), \
-                mock.patch.object(self.web, "_apprise_store", store.append):
-            self.web.push_save({"key": "https://api.day.app/AbCdEf123456/Titel"})
-        self.assertEqual(store, [["discord://1/2", "barks://api.day.app/AbCdEf123456/?sound=silence&level=active&group=Patch-Management"]])
+    def test_push_einrichtung(self):
+        s = {}
+        self.assertTrue(self.n.push_config(s))
+        self.assertRegex(s["notify_push"]["topic"], r"^patch-[0-9a-f]{16}$")
+        s["notify_push"]["confirmed"] = True
+        self.assertFalse(self.n.push_config(s))                                 # zweites Update: nichts neu
+        self.n.vm_ip = lambda: "192.0.2.11"
+        self.assertTrue(self.n.push_config(s))
+        self.assertFalse(s["notify_push"]["confirmed"])                         # neue Adresse: iPhone muss neu abonnieren
+        with open(os.path.join(self.dir.name, "ntfy", "server.yml")) as f:
+            self.assertIn('base-url: "http://192.0.2.11:2586"', f.read())
+
+    def test_ein_weg_verhindert_den_anderen_nicht(self):
+        s = {"notify_mail": self.MAIL, "notify_push": {"enabled": True, "topic": "t"}}
+        self.assertEqual(self.n.ways(s), ("push", "email"))
+        for bad, good in (("send_push", "email"), ("send_mail", "push")):
+            with mock.patch.object(self.n, "send_push"), mock.patch.object(self.n, "send_mail"):
+                getattr(self.n, bad).side_effect = RuntimeError("weg")
+                r = self.n.critical("x", "y", s)
+            self.assertTrue(r[good])
+            self.assertEqual(len(r["errors"]), 1)
+
+    def test_passwort_nicht_an_neuen_server(self):
+        with mock.patch.dict(os.environ, ANSIBLE_DIR=os.path.dirname(SCRIPTS)):
+            web = load("webadmin", "webadmin.py")
+        web.notifier = self.n
+        self.n.save({"notify_mail": self.MAIL})
+        neu = dict(self.MAIL, password="", keep_password=True)
+        web.email_save(neu)
+        self.assertEqual(self.n.load()["notify_mail"], self.MAIL)
+        with self.assertRaises(ValueError):
+            web.email_save(dict(neu, smtp="mail.anders.org"))
+        self.assertNotIn("password", web.notify_get()["email"])
+
+
+class NurEinServer(unittest.TestCase):
+    def test_andere_server_bleiben_wie_sie_waren(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = load("vulns", "vulns.py")
+            v.STATUS, v.PENDING, v.OUT, v.HISTORY = d, os.path.join(d, "pending"), os.path.join(d, "vulns.json"), os.path.join(d, "h.jsonl")
+            v.load_kev = lambda: ({}, "2026-01-01")
+            v.osv_ids_batch = lambda q: [set() for _ in q]
+            v.load_settings = lambda: {"greenbone_enabled": True}
+            asked = []
+            v.greenbone_results = lambda c: asked.append(1) or {}
+            os.makedirs(v.PENDING)
+            pk = [{"name": "x", "source": "x", "current": "1", "candidate": "2", "security": True}]
+
+            def pending(name, pkgs):
+                with open(os.path.join(v.PENDING, name + ".json"), "w") as f:
+                    json.dump({"host": name, "ip": name, "os": "linux", "manager": "apt", "id": "debian", "version_id": "12", "packages": pkgs}, f)
+
+            def run(*a):
+                with mock.patch.object(sys, "argv", ["vulns.py", *a]), mock.patch("builtins.print"):
+                    v.main()
+                with open(v.OUT) as f:
+                    return json.load(f)
+            pending("a", pk)
+            pending("b", pk)
+            first = run("--only", "a")                      # noch kein Ergebnis: alle bewerten
+            self.assertEqual((len(first["hosts"]), first["summary"]["pending"], len(asked)), (2, 2, 1))
+            first["generated"] = "2026-01-01T00:00:00"
+            next(h for h in first["hosts"] if h["name"] == "a")["greenbone"] = {"counts": {"hoch": 1}}
+            with open(v.OUT, "w") as f:
+                json.dump(first, f)
+            pending("a", [])
+            pending("b", pk * 3)                            # darf nicht gelesen werden
+            now = run("--only", "a")
+            by = {h["name"]: h for h in now["hosts"]}
+            self.assertEqual(by["b"], next(h for h in first["hosts"] if h["name"] == "b"))
+            self.assertEqual((by["a"]["pending"], by["a"]["greenbone"]), (0, {"counts": {"hoch": 1}}))
+            self.assertEqual((now["summary"]["pending"], now["summary"]["servers"], now["generated"], len(asked)), (1, 2, first["generated"], 1))
+            with self.assertRaises(SystemExit):
+                run("--only", "gibtsnicht")
 
 
 class Behebung(unittest.TestCase):

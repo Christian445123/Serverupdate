@@ -211,29 +211,9 @@ if [ ! -f /opt/ansible-ui/.env ]; then
 fi
 # frühere Semaphore-Variable übernehmen (gleiches Passwort bleibt gültig)
 sed -i 's/^SEMAPHORE_ADMIN_PASSWORD=/WEB_PASSWORD=/; /^SEMAPHORE_ACCESS_KEY_ENCRYPTION=/d; /^TZ=/d' /opt/ansible-ui/.env
-grep -q '^APPRISE_PASSWORD=' /opt/ansible-ui/.env \
-  || echo "APPRISE_PASSWORD=\$(openssl rand -base64 18 | tr -d '/+=')" >> /opt/ansible-ui/.env
 chmod 600 /opt/ansible-ui/.env
-APPRISE_PW="\$(grep '^APPRISE_PASSWORD=' /opt/ansible-ui/.env | cut -d= -f2-)"
-mkdir -p /opt/ansible-ui/apprise/config /opt/ansible-ui/apprise/attach
-chown -R 1000:1000 /opt/ansible-ui/apprise
-# Apprise-Login für Patch-Meldungen eintragen; ohne eigenes Ziel wird Apprise der Standard
-SETTINGS_FILE='${TARGET_DIR}'/settings.json APPRISE_PW="\$APPRISE_PW" python3 -I - <<'PY'
-import json, os
-p = os.environ["SETTINGS_FILE"]
-try:
-    s = json.load(open(p))
-except (OSError, ValueError):
-    s = {}
-s["apprise_password"] = os.environ["APPRISE_PW"]
-if not s.get("notify_webhook_url"):
-    s.update(notify_format="apprise", notify_webhook_url="http://127.0.0.1:8000/notify/patch")
-    s.setdefault("notify_on", "error")
-fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    json.dump(s, f, indent=2)
-os.replace(p + ".tmp", p)
-PY
+# Push-Dienst (ntfy) einrichten und das E-Mail-Konto aus dem früheren Apprise übernehmen
+NOTIFY_STATE="\$(ANSIBLE_DIR='${TARGET_DIR}' python3 -I '${TARGET_DIR}'/scripts/notify.py --setup)"
 # Semaphore entfernen (falls von einer früheren Version installiert)
 if docker inspect semaphore >/dev/null 2>&1; then
   docker rm -f semaphore >/dev/null 2>&1 || true
@@ -244,13 +224,23 @@ fi
 cd '${TARGET_DIR}'/docker
 docker compose -p ansible-ui --env-file /opt/ansible-ui/.env pull -q
 docker compose -p ansible-ui --env-file /opt/ansible-ui/.env up -d --remove-orphans
+case "\$NOTIFY_STATE" in *changed*) docker restart -t 5 ntfy >/dev/null 2>&1 || true ;; esac
+# Apprise (bis Version 1.8) erst entfernen, wenn das E-Mail-Konto übernommen ist
+docker rm -f apprise >/dev/null 2>&1 || true
+case "\$NOTIFY_STATE" in
+  ok*) rm -rf /opt/ansible-ui/apprise
+       docker image rm caronc/apprise:latest >/dev/null 2>&1 || true
+       sed -i '/^APPRISE_PASSWORD=/d' /opt/ansible-ui/.env ;;
+  *)   echo '  Die Daten von Apprise bleiben in /opt/ansible-ui/apprise, weil sich das E-Mail-Konto nicht übernehmen ließ.' ;;
+esac
 
-# ---- fail2ban: SSH + Panel-Login, Meldung über Apprise ----
+# ---- fail2ban: SSH + Panel-Login, Meldung per Push und E-Mail ----
 apt-get install -y -qq fail2ban python3-systemd nftables >/dev/null
 install -m 644 '${TARGET_DIR}'/fail2ban/jail.d/ansible-vm.local /etc/fail2ban/jail.d/
 install -m 644 '${TARGET_DIR}'/fail2ban/filter.d/ansible-patch-web.conf /etc/fail2ban/filter.d/
-install -m 600 '${TARGET_DIR}'/fail2ban/action.d/apprise-api.conf /etc/fail2ban/action.d/
-sed -i "s|^apprise_pw  = .*|apprise_pw  = \$APPRISE_PW|" /etc/fail2ban/action.d/apprise-api.conf
+install -m 644 '${TARGET_DIR}'/fail2ban/action.d/patch-notify.conf /etc/fail2ban/action.d/
+sed -i "s|/opt/ansible-patch|${TARGET_DIR}|g" /etc/fail2ban/action.d/patch-notify.conf
+rm -f /etc/fail2ban/action.d/apprise-api.conf
 if fail2ban-client -t >/dev/null 2>&1; then
   systemctl enable fail2ban >/dev/null 2>&1; systemctl restart fail2ban
   sleep 2; echo "  fail2ban aktiv: \$(fail2ban-client status 2>/dev/null | grep 'Jail list' | cut -d: -f2)"

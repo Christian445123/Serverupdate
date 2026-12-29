@@ -353,8 +353,7 @@ cat <<EOF
      Benutzer: admin   Passwort: ${UI_PW:-siehe /opt/ansible-ui/.env}
      Patch-Plan bearbeiten, Updates starten, Live-Log, Verlauf
  Status-API fürs Dashboard (ohne Login): http://${IP_ONLY}:8088/status.json
- Apprise (Benachrichtigungen):           http://${IP_ONLY}:8000/cfg/patch
-     Benutzer: admin   Passwort: APPRISE_PASSWORD in /opt/ansible-ui/.env
+ Meldungen (Push und E-Mail) richtest du im Panel unter Einstellungen ein.
 =====================================================================
  Ansible-VM ist fertig:  $NAME (VMID $VMID)  IP $IP_ONLY
 

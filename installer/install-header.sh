@@ -11,7 +11,7 @@
 #   1. Lädt ein Debian-13-Cloud-Image und legt die VM "ansible01" (VMID 900) an
 #   2. Startet die VM, ermittelt die per DHCP vergebene IP
 #   3. Installiert in der VM: Docker, Ansible-Container, Web-Panel (Port 8089),
-#      Status-API (8088), Apprise (8000), fail2ban, Playbooks (Wellen 1-4), Zeitplan
+#      Status-API (8088), Push (ntfy, 2586), fail2ban, Playbooks (Wellen 1-4), Zeitplan
 #   4. Trägt den SSH-Key der VM auf dem Proxmox ein (für Snapshots)
 #   5. Räumt alle temporären Dateien auf dem Proxmox wieder weg
 #

@@ -12,9 +12,9 @@ bantime.maxtime  = 1w
 findtime         = 10m
 maxretry         = 5
 ignoreip         = 127.0.0.1/8 ::1
-# sperren + Meldung über Apprise (Konfiguration "patch")
+# sperren + Meldung per Push und E-Mail
 action           = %(action_)s
-                   apprise-api[jail="%(__name__)s"]
+                   patch-notify[jail="%(__name__)s"]
 
 [sshd]
 enabled = true

@@ -1,5 +1,5 @@
 [Unit]
-Description=Proxmox Patch-Management: Meldung über Apprise, wenn %i fehlschlägt
+Description=Proxmox Patch-Management: Meldung per Push und E-Mail, wenn %i fehlschlägt
 
 [Service]
 Type=oneshot

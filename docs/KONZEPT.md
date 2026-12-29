@@ -14,7 +14,7 @@ Dieses Dokument beschreibt, **wie** und **wann** Linux-Server in einer Proxmox-U
 - **Ansible-VM** (`ansible01`, Debian 13) auf einem Proxmox-Host. Ansible läuft dort als Docker-Container (`ansible-patch`, ansible-core 2.18).
 - Auf den Proxmox-Hosts wird **nichts installiert**. Nur der SSH-Key der VM wird eingetragen, damit sie Snapshots anlegen (`qm`/`pct snapshot`) und Gäste auslesen (`pvesh`) kann.
 - Alle Gäste und externen Server werden per **SSH-Key** angesprochen.
-- In der VM laufen zusätzlich: Web-Panel (8089), Status-API (8088), Apprise (8000), fail2ban und systemd-Timer für den Zeitplan.
+- In der VM laufen zusätzlich: Web-Panel (8089), Status-API (8088), Push-Dienst ntfy (2586), fail2ban und systemd-Timer für den Zeitplan.
 
 ## 3. Wellenmodell
 
@@ -132,7 +132,7 @@ Danach das schuldige Paket mit `apt-mark hold` sperren und die Ursache klären.
 
 ## 9. Benachrichtigung und Überwachung
 
-- Alle Meldungen gehen über **Apprise** (E-Mail per SMTP, Discord, Telegram, ntfy, Gotify …).
+- Zwei Wege: **E-Mail** direkt über den eigenen Mailserver und **Push** über einen ntfy-Dienst in der VM. Der Push-Text ist nur im Heimnetz lesbar, kritische Meldungen gehen deshalb immer auch per E-Mail.
 - Gemeldet werden: fehlgeschlagene oder abgebrochene Läufe, hängende Server, Rollbacks, abgestürzte Dienste in der VM (systemd `OnFailure`), fail2ban-Sperren. Optional jeder Lauf.
 - **Status-API** `status.json` (Port 8088) für Dashboards: Modus, nächster Termin und letztes Ergebnis je Server.
 - **Live-Ansicht** im Panel: apt-Fortschritt, Neustart, Website online/offline mit Uhrzeit.

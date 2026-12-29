@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """
-notify.py – Benachrichtigung über Apprise (Container in der VM) oder direkt per Webhook
-(Discord, ntfy/Gotify, Slack/Mattermost).
+notify.py – Meldungen per Push (ntfy-Container in der VM) und per E-Mail (direkt über deinen Mailserver).
 
-Einstellungen kommen aus /opt/ansible-patch/settings.json (im Panel unter
-„Einstellungen“):
-    notify_webhook_url   leer = aus
-    notify_format        apprise | discord | text | json
-    apprise_password     wird vom Installer gesetzt (Login admin an der Apprise-API)
-    notify_on            error | always | never
+Einstellungen kommen aus /opt/ansible-patch/settings.json (im Panel unter „Einstellungen“):
+    notify_mail   {account, user, password, to, smtp, port}
+    notify_push   {enabled, topic, url, sound, confirmed}     url = Adresse, unter der das iPhone die VM erreicht
+    notify_on     error | always | never
     notify_title_prefix  z. B. "[Proxmox-Patch]"
     alert_on, disk_warn_pct, cert_warn_days    Sofort-Meldungen (alerts.py)
-    report_monthly, report_channel                            Monatsbericht (monthly.py)
+    report_monthly, report_channel             Monatsbericht (monthly.py)
 
 Aufrufe:
     notify.py --run "Welle 3" --rc 0 --start 2026-12-15T22:00:00+01:00 --log /var/log/…   (Ende eines Laufs)
@@ -19,22 +16,33 @@ Aufrufe:
     notify.py --subject "Titel" --body "Text"                                              (freie Nachricht)
     notify.py --critical --subject "Titel" --body "Text"   (dringend: Push UND E-Mail, auch bei notify_on=never)
     notify.py --unit ansible-patch-web.service      (systemd OnFailure: Dienst in der VM fehlgeschlagen)
+    notify.py --setup            Push-Dienst einrichten (server.yml), E-Mail-Konto aus einem früheren Apprise übernehmen
 """
 import argparse
-import base64
 import datetime
 import json
 import os
 import re
+import secrets
+import smtplib
+import socket
+import ssl
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.headerregistry import Address
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 
 BASE = os.environ.get("ANSIBLE_DIR", "/opt/ansible-patch")
 SETTINGS = os.path.join(BASE, "settings.json")
-APPRISE_URL = "http://127.0.0.1:8000/notify/patch"
-DEFAULTS = {"notify_webhook_url": "", "notify_format": "discord", "notify_on": "error",
+UI = os.environ.get("ANSIBLE_UI_DIR", "/opt/ansible-ui")
+NTFY_PORT = 2586
+NTFY = os.environ.get("NTFY_URL", f"http://127.0.0.1:{NTFY_PORT}")
+OLD_KEYS = ("notify_webhook_url", "notify_format", "apprise_password")      # bis 1.8: Apprise und Webhooks
+DEFAULTS = {"notify_mail": {}, "notify_push": {}, "notify_on": "error",
             "notify_title_prefix": "[Proxmox-Patch]", "snapshot_retention_days": 7,
             "alert_on": "kritisch", "disk_warn_pct": 90, "cert_warn_days": 14, "cert_hosts": [],
             "report_monthly": True, "report_channel": "email"}
@@ -50,115 +58,251 @@ def load():
     return s
 
 
-def send(subject, body, s=None, typ=None):
+def save(s):
+    tmp = SETTINGS + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(s, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, SETTINGS)
+
+
+def ways(s=None):
+    """Eingerichtete Wege: ("push", "email")"""
     s = s or load()
-    url = (s.get("notify_webhook_url") or "").strip()
-    if not url:
-        raise RuntimeError("Keine Webhook-URL eingetragen.")
-    if not url.startswith(("https://", "http://")):
-        raise RuntimeError("Webhook-URL muss mit https:// beginnen.")
-    title = f"{s.get('notify_title_prefix', '')} {subject}".strip()
-    fmt = s.get("notify_format", "discord")
-    headers = {"User-Agent": "proxmox-patch-notify"}
-    if fmt == "apprise":         # Apprise-API: POST /notify/<KEY>
-        typ = typ or ("failure" if re.search(r"FEHLER|ABGEBROCHEN|ROLLBACK", subject) else "warning" if re.search("hingen|nicht alles", subject)
-                      else "success" if subject.endswith(": OK") else "info")
-        data = json.dumps({"title": title, "body": body, "type": typ}).encode()
-        headers["Content-Type"] = "application/json"
-        if s.get("apprise_password"):
-            tok = base64.b64encode(f"admin:{s['apprise_password']}".encode()).decode()
-            headers["Authorization"] = "Basic " + tok
-    elif fmt == "text":            # ntfy / Gotify (ntfy-kompatibel)
-        data, headers["Title"] = body.encode(), title.encode("ascii", "replace").decode()
-        headers["Content-Type"] = "text/plain; charset=utf-8"
-    elif fmt == "json":          # Slack / Mattermost
-        data = json.dumps({"text": f"**{title}**\n{body}"}).encode()
-        headers["Content-Type"] = "application/json"
-    else:                        # Discord
-        data = json.dumps({"content": f"**{title}**\n{body}"[:1990]}).encode()
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as r:
-        if r.status >= 300:
-            raise RuntimeError(f"Webhook antwortet mit HTTP {r.status}")
+    p, m = s.get("notify_push") or {}, s.get("notify_mail") or {}
+    return tuple(w for w, on in (("push", p.get("enabled") and p.get("topic")), ("email", m.get("account") and m.get("smtp"))) if on)
 
 
-# ---------------------------------------------------------------- Apprise-API
-def apprise(path, payload=None, s=None, timeout=15):
-    """POST an die Apprise-API (Container in der VM) -> (HTTP-Code, Text)."""
-    base = APPRISE_URL.split("/notify/")[0]
-    pw = (s or load()).get("apprise_password") or ""
-    req = urllib.request.Request(base + path, method="POST", data=json.dumps(payload or {}).encode(),
-                                 headers={"Content-Type": "application/json", "Accept": "text/plain",
-                                          "Authorization": "Basic " + base64.b64encode(f"admin:{pw}".encode()).decode()})
+# ---------------------------------------------------------------- E-Mail
+def mail_error(e):
+    """SMTP-Fehler -> verständlicher Satz"""
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        return "Der Mailserver lehnt die Anmeldung ab. SMTP-Benutzer und Passwort prüfen."
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return "Das Zertifikat des Mailservers passt nicht zu seinem Namen oder ist ungültig. SMTP-Server prüfen."
+    if isinstance(e, smtplib.SMTPRecipientsRefused):
+        return "Der Mailserver lehnt die Empfänger-Adresse ab."
+    if isinstance(e, smtplib.SMTPSenderRefused):
+        return "Der Mailserver lehnt die Absender-Adresse ab."
+    if isinstance(e, smtplib.SMTPNotSupportedError):
+        return "Der Mailserver bietet auf diesem Port keine Verschlüsselung an. Port 587 oder 465 verwenden."
+    if isinstance(e, ssl.SSLError):
+        return "Verschlüsselte Verbindung zum Mailserver nicht möglich. Port prüfen (587 oder 465)."
+    if isinstance(e, socket.gaierror):
+        return "Der Name des SMTP-Servers ist unbekannt."
+    if isinstance(e, (OSError, smtplib.SMTPServerDisconnected)) and not isinstance(e, smtplib.SMTPResponseException):
+        return "Der Mailserver antwortet nicht. SMTP-Server und Port prüfen."
+    return f"Der Mailserver hat die Nachricht nicht angenommen ({str(e)[:200]})."
+
+
+def send_mail(title, body, html=None, s=None):
+    m = (s or load()).get("notify_mail") or {}
+    if not m.get("account") or not m.get("smtp"):
+        raise RuntimeError("Keine E-Mail eingerichtet.")
+    msg = EmailMessage()
+    user, domain = m["account"].split("@", 1)
+    to = [x for x in re.split(r"[,;\s]+", m.get("to") or m["account"]) if x]
+    msg["Subject"] = " ".join(title.split())
+    msg["From"] = Address("Patch-Management", user, domain)
+    msg["To"] = ", ".join(to)
+    msg["Date"], msg["Message-ID"] = formatdate(localtime=True), make_msgid(domain=domain)
+    msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    port, ctx = int(m.get("port") or 587), ssl.create_default_context()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, r.read().decode(errors="replace")
+        with (smtplib.SMTP_SSL(m["smtp"], port, timeout=30, context=ctx) if port == 465 else smtplib.SMTP(m["smtp"], port, timeout=30)) as c:
+            if port != 465:
+                c.starttls(context=ctx)          # nie unverschlüsselt anmelden
+            c.login(m.get("user") or m["account"], m.get("password") or "")
+            c.send_message(msg)
+    except (OSError, smtplib.SMTPException) as e:
+        raise RuntimeError(mail_error(e)) from e
+
+
+# ---------------------------------------------------------------- Push (ntfy in dieser VM)
+def send_push(title, body, s=None, urgent=False):
+    """Nachricht an den ntfy-Container. Priorität 2 = ohne Ton, 3/4 = mit Ton (Einstellung im Panel)."""
+    p = (s or load()).get("notify_push") or {}
+    if not p.get("enabled") or not p.get("topic"):
+        raise RuntimeError("Push ist nicht eingerichtet.")
+    raw = body.encode()
+    if len(raw) > 3500:                          # ntfy macht aus längeren Texten einen Anhang
+        body = raw[:3450].decode(errors="ignore") + "\n… (gekürzt)"
+    data = {"topic": p["topic"], "title": title, "message": body, "priority": (4 if urgent else 3) if p.get("sound") else 2}
+    req = urllib.request.Request(NTFY, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15):
+            pass
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode(errors="replace")
+        raise RuntimeError(f"Der Push-Dienst lehnt die Nachricht ab (HTTP {e.code}).") from e
     except OSError as e:
-        raise RuntimeError(f"Apprise nicht erreichbar ({base}): {e}") from e
+        raise RuntimeError("Der Push-Dienst in der VM antwortet nicht (Container „ntfy“).") from e
 
 
-def apprise_urls(s=None):
-    """Gespeicherte Apprise-Ziele (enthalten Zugangsdaten – nie ausgeben oder protokollieren)."""
-    code, txt = apprise("/get/" + APPRISE_URL.rsplit("/", 1)[1], s=s)
-    if code in (204, 404):
-        return []
-    if code != 200:
-        raise RuntimeError(f"Apprise antwortet mit HTTP {code}")
-    return [x.strip() for x in re.split(r"[\s,]+", txt) if "://" in x and not x.lstrip().startswith("#")]
-
-
-def urgent(url):
-    """Höchste Dringlichkeit für Dienste, die das kennen. Bark bleibt, wie es eingestellt ist
-    (leise; level=critical würde auch bei stummem iPhone laut klingeln)."""
-    p = urllib.parse.urlsplit(url)
-    prio = {"ntfy": "max", "ntfys": "max", "gotify": "emergency", "gotifys": "emergency", "pover": "high"}.get(p.scheme)
-    if not prio:
-        return url
-    q = [(k, v) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if k != "priority"]
-    return urllib.parse.urlunsplit(p._replace(query=urllib.parse.urlencode(q + [("priority", prio)])))
+# ---------------------------------------------------------------- Senden
+def deliver(picked, subject, body, html=None, s=None, urgent=False):
+    """Über die gewählten Wege senden, jeder für sich. -> ({"push": True|False|None, "email": …}, [Fehler])"""
+    s = s or load()
+    title = f"{s.get('notify_title_prefix', '')} {subject}".strip()
+    res, errors = {"push": None, "email": None}, []
+    for way in picked:
+        try:
+            if way == "push":
+                send_push(title, body, s, urgent)
+            else:
+                send_mail(title, body, html, s)
+            res[way] = True
+        except Exception as e:  # noqa: BLE001 – ein Weg darf den anderen nicht verhindern
+            res[way] = False
+            errors.append(("Push" if way == "push" else "E-Mail") + f": {e}")
+    return res, errors
 
 
 def critical(subject, body, s=None):
-    """Kritische Meldung: Push UND E-Mail, unabhängig von notify_on. Beide Wege getrennt, damit ein
-    Fehler beim Push die Mail nicht verhindert (und umgekehrt).
+    """Kritische Meldung: Push UND E-Mail, unabhängig von notify_on.
     -> {"push": True|False|None, "email": True|False|None, "errors": [...]}   (None = nicht eingerichtet)"""
     s = s or load()
-    subject = "KRITISCH: " + subject
-    title = f"{s.get('notify_title_prefix', '')} {subject}".strip()
-    res = {"push": None, "email": None, "errors": []}
-    urls = []
-    if s.get("apprise_password"):
-        try:
-            urls = apprise_urls(s)
-        except RuntimeError as e:
-            res["errors"].append(str(e))
-    mail = [u for u in urls if u.startswith(("mailto://", "mailtos://"))]
-    push = [urgent(u) for u in urls if u not in mail]
-    for way, targets in (("push", push), ("email", mail)):
-        if not targets:
-            continue
-        try:
-            code, _ = apprise("/notify/", {"urls": " ".join(targets), "title": title, "body": body, "type": "failure", "format": "text"},
-                              s=s, timeout=60)
-            res[way] = code == 200
-            if code != 200:
-                res["errors"].append(f"{'Push' if way == 'push' else 'E-Mail'}: Apprise meldet HTTP {code}")
-        except RuntimeError as e:
-            res[way] = False
-            res["errors"].append(str(e))
-    if s.get("notify_format") != "apprise" and s.get("notify_webhook_url"):      # Webhook direkt (Discord, ntfy …)
-        try:
-            send(subject, body, s)
-            res["push"] = True
-        except Exception as e:  # noqa: BLE001
-            res["push"] = bool(res["push"])
-            res["errors"].append(f"Push: {e}")
+    res, errors = deliver(ways(s), "KRITISCH: " + subject, body, s=s, urgent=True)
     if res["email"] is None:
-        res["errors"].append("Keine E-Mail eingerichtet (Panel -> Einstellungen -> E-Mail-Benachrichtigung)")
-    return res
+        errors.append("Keine E-Mail eingerichtet (Panel -> Einstellungen -> E-Mail)")
+    return dict(res, errors=errors)
+
+
+def send_to(channel, subject, body, html=None, s=None, typ="info"):
+    """Meldung per E-Mail ("email"), per Push ("push") oder über beide Wege ("all").
+    Ist der gewählte Weg nicht eingerichtet, geht sie über den anderen, damit nichts verloren geht."""
+    s = s or load()
+    have = ways(s)
+    if not have:
+        raise RuntimeError("Weder Push noch E-Mail ist eingerichtet (Panel → Einstellungen).")
+    picked = [w for w in have if channel in ("all", w)] or have
+    res, errors = deliver(picked, subject, body, html, s)
+    if not any(res.values()):
+        raise RuntimeError("; ".join(errors))
+    for e in errors:
+        print("Benachrichtigung teilweise fehlgeschlagen:", e, file=sys.stderr)
+
+
+def send(subject, body, s=None, typ=None):
+    send_to("all", subject, body, s=s)
+
+
+# ---------------------------------------------------------------- Einrichtung
+def vm_ip():
+    """Adresse der VM im Heimnetz (ohne Docker-Netze); es wird nichts gesendet."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
+            c.connect(("192.0.2.1", 9))
+            return c.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def push_config(s):
+    """notify_push ergänzen und server.yml für ntfy schreiben -> True, wenn sich etwas geändert hat"""
+    p = dict(s.get("notify_push") or {})
+    p.setdefault("enabled", True)
+    p.setdefault("sound", False)
+    if not p.get("topic"):                       # der Name ist das Geheimnis: nur wer ihn kennt, kann mitlesen
+        p.update(topic="patch-" + secrets.token_hex(8), confirmed=False)
+    ip = vm_ip()
+    url = f"http://{ip}:{NTFY_PORT}" if ip else p.get("url") or ""
+    if url != p.get("url"):                      # neue Adresse -> das iPhone muss neu abonnieren
+        p.update(url=url, confirmed=False)
+    txt = f"""# Von notify.py --setup geschrieben, Änderungen gehen verloren.
+base-url: "{p['url']}"
+listen-http: ":{NTFY_PORT}"
+cache-file: "/var/lib/ntfy/cache.db"
+cache-duration: "168h"
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+auth-access:
+  - "everyone:{p['topic']}:read-write"
+web-root: "disable"
+# Apple stellt Pushs nur über seinen eigenen Dienst zu. ntfy.sh bekommt dafür nur ein Wecksignal
+# (Nummer der Nachricht und Prüfsumme der Adresse), nie den Text. Den holt das iPhone hier im Heimnetz ab.
+upstream-base-url: "https://ntfy.sh"
+"""
+    path = os.path.join(UI, "ntfy", "server.yml")
+    try:
+        with open(path) as f:
+            same = f.read() == txt
+    except OSError:
+        same = False
+    if not same:
+        os.makedirs(os.path.join(UI, "ntfy", "data"), exist_ok=True)
+        for d in (os.path.join(UI, "ntfy"), os.path.join(UI, "ntfy", "data")):
+            os.chown(d, 1000, 1000)
+        with open(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(txt)
+        os.chown(path + ".tmp", 1000, 1000)
+        os.replace(path + ".tmp", path)
+    changed = p != (s.get("notify_push") or {})
+    s["notify_push"] = p
+    return changed or not same
+
+
+def push_restart():
+    subprocess.run(["docker", "restart", "-t", "5", "ntfy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90, check=False)
+
+
+def apprise_mail(url):
+    """E-Mail-Ziel, wie es Version 1.x in Apprise abgelegt hat, in seine Felder zerlegen, auch in der von Apprise
+    umgeschriebenen Form (mailtos://name:pass@domain/empfänger?smtp=…&from=Patch-Management). Andere Ziele -> None."""
+    if not url.startswith(("mailto://", "mailtos://")):
+        return None
+    u = urllib.parse.urlsplit(url)
+    q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+    if not q.get("from", "").startswith("Patch-Management") or not q.get("smtp"):
+        return None
+    un = urllib.parse.unquote
+    m = re.search(r"<([^>]+)>", q["from"])
+    if u.username is None:
+        user, pw, to = q.get("user", ""), q.get("pass", ""), q.get("to", "")
+        acc = m.group(1) if m else user
+    else:
+        user, pw = un(u.username), un(u.password or "")
+        acc = m.group(1) if m else f"{user}@{u.hostname}"
+        if user == acc.split("@")[0]:
+            user = acc                      # von Apprise gekürzten Benutzer wiederherstellen
+        to = ",".join(un(x) for x in u.path.split("/") if x) or q.get("to", "") or acc
+    return {"account": acc, "user": user, "password": pw, "to": to, "smtp": q["smtp"],
+            "port": str(u.port or ("465" if q.get("mode") == "ssl" else ""))}
+
+
+def migrate(s):
+    """Konto aus Apprise übernehmen, alte Einstellungen entfernen.
+    -> "ok" (Apprise kann weg) oder "keep" (es gibt ein E-Mail-Ziel, das sich nicht übernehmen ließ)"""
+    d, state = os.path.join(UI, "apprise", "config"), "ok"
+    if not (s.get("notify_mail") or {}).get("account"):
+        urls = []
+        for fn in ("patch.cfg", os.path.join("store", "patch.cfg")):
+            try:
+                with open(os.path.join(d, fn), errors="replace") as f:
+                    urls += [x.strip() for x in re.split(r"\s+|,(?=\s*[a-z]+://)", f.read()) if x.strip().startswith(("mailto://", "mailtos://"))]
+            except OSError:
+                pass
+        mail = next((m for m in map(apprise_mail, urls) if m), None)
+        if mail:
+            s["notify_mail"] = mail
+        elif urls:
+            state = "keep"
+    for k in OLD_KEYS:
+        s.pop(k, None)
+    return state
+
+
+def setup():
+    s = load()
+    had = bool((s.get("notify_mail") or {}).get("account"))
+    state = migrate(s)
+    changed = push_config(s)
+    save(s)
+    if not had and s["notify_mail"].get("account"):
+        print("E-Mail-Konto aus Apprise übernommen.", file=sys.stderr)
+    if state == "keep":
+        print("HINWEIS: Das E-Mail-Ziel in Apprise ließ sich nicht übernehmen. Bitte im Panel unter Einstellungen → E-Mail neu eintragen.", file=sys.stderr)
+    print(state + (" changed" if changed else ""))
 
 
 def not_running(start):
@@ -174,45 +318,6 @@ def not_running(start):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return res
-
-
-def is_mail(url):
-    return url.startswith(("mailto://", "mailtos://"))
-
-
-def send_to(channel, subject, body, html=None, s=None, typ="info"):
-    """Meldung nur per E-Mail ("email"), nur an die übrigen Ziele wie Push/Discord ("push") oder an alle ("all").
-    Gibt es für den gewählten Weg kein Ziel, geht sie an alle vorhandenen, damit nichts verloren geht.
-    Ohne Apprise gibt es nur ein Ziel: die Webhook-URL."""
-    s = s or load()
-    if not (s.get("notify_webhook_url") or "").strip():
-        raise RuntimeError("Benachrichtigung ist nicht eingerichtet (Einstellungen → Benachrichtigung).")
-    if s.get("notify_format") != "apprise":
-        return send(subject, body[:1800], s, typ)
-    urls = apprise_urls(s)
-    if not urls:
-        raise RuntimeError("In Apprise ist noch kein Ziel eingetragen (E-Mail oder Push).")
-    picked = [u for u in urls if channel == "all" or is_mail(u) == (channel == "email")] or urls
-    title = f"{s.get('notify_title_prefix', '')} {subject}".strip()
-    errors, ok = [], 0
-    for mail in (True, False):
-        part = [u for u in picked if is_mail(u) == mail]
-        if not part:
-            continue
-        rich = mail and html
-        text = html if rich else body if mail or len(body) <= 1800 else body[:1780] + "\n… (gekürzt)"
-        try:
-            code, _ = apprise("/notify/", {"urls": " ".join(part), "title": title, "body": text, "type": typ,
-                                       "format": "html" if rich else "text"}, s=s, timeout=60)
-            if code != 200:
-                raise RuntimeError(f"Apprise meldet HTTP {code}")
-            ok += 1
-        except RuntimeError as e:
-            errors.append(("E-Mail" if mail else "Push") + f": {e}")
-    if errors and not ok:
-        raise RuntimeError("; ".join(errors))
-    for e in errors:
-        print("Benachrichtigung teilweise fehlgeschlagen:", e, file=sys.stderr)
 
 
 def failed_hosts(log, start):
@@ -259,7 +364,6 @@ def run_message(run, rc, start, log, check, hang=""):
 def unit_message(unit):
     """Meldung für einen fehlgeschlagenen systemd-Dienst. Ein fehlgeschlagener Patch-Lauf wurde
     schon von run-patchweek gemeldet -> dann nichts doppelt senden."""
-    import subprocess
     try:
         with open(os.path.join(BASE, "status", "runs.jsonl")) as f:
             last = json.loads(f.readlines()[-1])
@@ -287,6 +391,7 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--hang", default="")
     ap.add_argument("--test", action="store_true")
+    ap.add_argument("--setup", action="store_true")
     ap.add_argument("--subject")
     ap.add_argument("--critical", action="store_true")
     ap.add_argument("--unit")
@@ -294,7 +399,9 @@ def main():
     a = ap.parse_args()
     s = load()
     try:
-        if a.test:
+        if a.setup:
+            setup()
+        elif a.test:
             send("Testnachricht", "Die Benachrichtigung vom Patch-Panel funktioniert. ✔", s)
         elif a.critical:
             r = critical(a.subject or "Meldung", a.body, s)
@@ -307,15 +414,15 @@ def main():
                 critical(*run_message(a.run, a.rc, a.start, a.log, a.check, a.hang), s)
                 return 0
             on = s.get("notify_on", "error")
-            if not s.get("notify_webhook_url") or on == "never" or (on == "error" and a.rc == 0 and not a.hang):
+            if not ways(s) or on == "never" or (on == "error" and a.rc == 0 and not a.hang):
                 return 0
             send(*run_message(a.run, a.rc, a.start, a.log, a.check, a.hang), s)
         elif a.unit:
             msg = unit_message(a.unit)
-            if msg and s.get("notify_webhook_url") and s.get("notify_on") != "never":
+            if msg and ways(s) and s.get("notify_on") != "never":
                 send(*msg, s)
         elif a.subject:
-            if s.get("notify_webhook_url"):
+            if ways(s):
                 send(a.subject, a.body, s)
         else:
             ap.print_help()
