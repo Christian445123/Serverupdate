@@ -1,0 +1,23 @@
+---
+- name: Alte Verbindung schließen
+  ansible.builtin.meta: reset_connection
+
+- name: Warten, bis der Server wieder erreichbar ist
+  ansible.builtin.wait_for_connection:
+    delay: 10
+    timeout: "{{ pending_retry_timeout | default(20) }}"
+  register: _again
+  failed_when: false
+  ignore_errors: true
+
+- name: Updates ermitteln (zweiter Versuch)
+  ansible.builtin.script:
+    cmd: ../scripts/remote/pending-linux.py
+    executable: python3
+  register: _p2
+  timeout: 900
+  when: _again.msg is not defined          # sonst: Server weiterhin nicht erreichbar
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  ignore_errors: true

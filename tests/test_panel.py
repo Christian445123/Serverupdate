@@ -130,5 +130,40 @@ class Ziele(unittest.TestCase):
         self.assertEqual(store, [["discord://1/2", "barks://api.day.app/AbCdEf123456/?sound=silence&level=active&group=Patch-Management"]])
 
 
+class Behebung(unittest.TestCase):
+    fix = load("vulnfix", "vulnfix.py")
+    HOST = {"name": "web01", "os": "linux", "time": "2026-01-02T10:00:00+01:00",
+            "updates": [{"name": "openssl", "packages": ["libssl3"], "level": "kritisch"}, {"name": "tzdata", "level": "unbekannt"}],
+            "greenbone": {"time": "2026-01-01T10:00:00Z", "findings": [
+                {"name": "SSL/TLS: Certificate Expired", "port": "8443/tcp", "oid": "1", "level": "mittel"},
+                {"name": "Weak MAC Algorithm(s) Supported (SSH)", "port": "22/tcp", "oid": "2", "level": "niedrig"},
+                {"name": "Debian: Security Advisory (DSA-1-1)", "port": "general/tcp", "oid": "3", "level": "hoch"},
+                {"name": "FTP Unencrypted Cleartext Login", "port": "21/tcp", "oid": "4", "level": "mittel"}]}}
+
+    def test_plan(self):
+        p = self.fix.plan("web01", self.HOST)
+        self.assertEqual(([u["name"] for u in p["updates"]], p["other_updates"]), (["openssl"], 1))
+        self.assertEqual([c["id"] for c in p["config"]], ["cert:8443", "ssh:22"])
+        self.assertEqual(([f["oid"] for f in p["updatable"]], [f["oid"] for f in p["manual"]]), (["3"], ["4"]))
+        self.assertEqual(self.fix.plan("web01", dict(self.HOST, os="windows"))["config"], [])
+
+    def test_ergebnis(self):
+        p = dict(self.fix.plan("web01", self.HOST), start="2026-01-02T11:00:00+01:00", install={"openssl": {"state": "installed"}},
+                 fixes={"cert:8443": {"state": "fixed", "msg": "neu"}, "ssh:22": {"state": "confirm", "msg": ""}},
+                 after={"cert:8443": {"state": "fixed", "msg": ""}, "ssh:22": {"state": "open", "msg": ""}})
+        ok = {"name": "web01", "time": "2026-01-02T11:10:00+01:00", "updates": []}
+        states = lambda h, **k: [i["state"] for i in self.fix.outcome(dict(p, **k), h, 0)]  # noqa: E731
+        self.assertEqual(states(ok), ["fixed", "fixed", "failed", "scan", "manual"])
+        self.assertEqual(states(ok, stale=["nginx"])[0], "restart")
+        self.assertEqual(states(dict(ok, error="weg"))[0], "unknown")           # ohne Nachprüfung nie „behoben“ behaupten
+        self.assertEqual(states(dict(ok, time="2026-01-02T10:00:00+01:00"))[0], "unknown")
+        self.assertEqual(states(dict(ok, updates=[{"name": "openssl"}]))[0], "failed")
+
+    def test_fehler_auf_deutsch(self):
+        e = load("vulns", "vulns.py").error_de
+        self.assertIn("getrennt", e("Failed to connect to the host via ssh: Shared connection to 192.0.2.1 closed."))
+        self.assertIn("antwortet nicht", e("The script action failed to execute in the expected time frame (900) and was terminated"))
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main())

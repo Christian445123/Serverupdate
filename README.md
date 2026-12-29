@@ -10,7 +10,7 @@ Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und 
 
 - **Eine VM, ein Skript:** `install-ansible-proxmox.sh` lädt ein Debian-Cloud-Image, erstellt die VM `ansible01`, installiert Docker, Ansible (als Container), Panel, Apprise und fail2ban.
 - **Automatische Server-Erkennung:** Alle laufenden Linux-VMs, -LXCs und Windows-VMs werden aus Proxmox gelesen (auch mehrere Hosts). Vorlagen und gestoppte Systeme werden ausgelassen.
-- **Updates & Schwachstellen:** pro Server die ausstehenden Updates mit Einstufung und den schlimmsten Punkten auf Deutsch; aktiv ausgenutzte Lücken (CISA KEV, Microsoft) werden als kritisch markiert. Dreimal täglich neu, mit Verlauf und „Jetzt patchen“.
+- **Updates & Schwachstellen:** pro Server die ausstehenden Updates mit Einstufung und den schlimmsten Punkten auf Deutsch; aktiv ausgenutzte Lücken (CISA KEV, Microsoft) werden als kritisch markiert. Dreimal täglich neu, mit Verlauf. „Jetzt patchen“ behebt genau diese Schwachstellen, auch Zertifikate, schwache SSH-Verfahren und TCP-Zeitstempel aus Greenbone, und zeigt danach das Ergebnis je Punkt.
 - **Warnungen:** neue kritische Lücken, fast volle Platten und ablaufende Zertifikate sofort per Push (Bark, leise) und E-Mail.
 - **Monatsbericht** per E-Mail und **Server-Zustand** (Platte, RAM, Laufzeit) in der Übersicht.
 - **Greenbone/OpenVAS:** Scan-Ergebnisse je Server im Panel, Server-Liste als Ziel an Greenbone übergeben, Scan starten.
@@ -231,6 +231,7 @@ Alle Meldungen laufen über den [Apprise](https://github.com/caronc/apprise)-Con
 | `patchweek` | fällige Welle patchen (macht der Timer automatisch) |
 | `patchweek --week 3` / `--web 2` | bestimmte Welle / Webserver-Abschnitt jetzt |
 | `patchweek --server NAME` | einen Server jetzt patchen |
+| `patchweek --fix NAME` | nur die gefundenen Schwachstellen dieses Servers beheben und nachprüfen („Jetzt patchen“) |
 | `patchweek --manual NAME` | einen „nur manuell“-Server patchen |
 | `patchweek --check` | Testlauf ohne Änderungen |
 | `patchweek --progress -f` | laufenden Patch mit Restzeit verfolgen |

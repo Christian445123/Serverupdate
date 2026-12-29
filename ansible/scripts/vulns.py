@@ -18,6 +18,7 @@ Aufruf:
   vulns.py --offline       nur Zwischenspeicher verwenden, nichts herunterladen
   vulns.py --greenbone-push   Server-Liste als Ziel (+ Aufgabe) in Greenbone anlegen/aktualisieren
   vulns.py --greenbone-scan   zusätzlich den Scan in Greenbone starten
+  vulns.py --greenbone-recheck NAME  nur diesen einen Server neu scannen (nach „Jetzt patchen“)
   vulns.py --greenbone-status laufende Greenbone-Scans als JSON ausgeben (für das Panel)
   vulns.py --greenbone-test   nur die Verbindung zu Greenbone prüfen
 """
@@ -399,6 +400,11 @@ def greenbone_results(cfg):
             r = g.cmd(f'<get_reports report_id="{rid}" details="1" ignore_pagination="1" '
                       'filter="apply_overrides=1 min_qod=70 levels=chml rows=-1 first=1 sort-reverse=severity"/>')
             seen_hosts = set()
+            for hs in r.iter("host"):               # geprüfte Server ohne (verbliebene) Befunde sollen „sauber“ sein
+                ip = (hs.findtext("ip") or "").strip()
+                if ip and (hs.findtext("end") or "").strip():
+                    hosts[ip] = {"report": rid, "task": tname, "time": ts, "findings": []}
+                    seen_hosts.add(ip)
             for res in r.iter("result"):
                 ip = (res.findtext("host") or "").strip()
                 if not ip:
@@ -455,10 +461,13 @@ def greenbone_status(cfg):
         g.close()
 
 
-def greenbone_push(cfg, ips, scan=False):
+def greenbone_push(cfg, ips, scan=False, only=None):
     """Ziel „Patch-Management (automatisch)“ mit allen Server-IPs anlegen/aktualisieren,
-    dazu eine Aufgabe „Patch-Management Scan“ (Full and fast). Optional Scan starten."""
+    dazu eine Aufgabe „Patch-Management Scan“ (Full and fast). Optional Scan starten.
+    only = Servername: eigenes Ziel und eigene Aufgabe nur für die Nachprüfung dieses Servers."""
     name_t, name_k = "Patch-Management (automatisch)", "Patch-Management Scan"
+    if only:
+        name_t = name_k = f"Patch-Management Nachprüfung {only}"
     hosts = ",".join(sorted(set(ips)))
     g = Gmp(cfg)
     try:
@@ -511,6 +520,22 @@ def load_settings():
             return json.load(f)
     except (OSError, ValueError):
         return {}
+
+
+def error_de(e):
+    """Technische Fehlermeldung (meist von SSH) -> verständlicher Satz"""
+    if not e:
+        return e
+    for rx, t in ((r"permission denied|authentication fail", "Der Server lehnt die SSH-Anmeldung ab. SSH-Key prüfen."),
+                  (r"host key verification|identification has changed", "Der SSH-Schlüssel des Servers hat sich geändert oder ist unbekannt."),
+                  (r"refused", "Der Server nimmt keine SSH-Verbindung an."), (r"timed? ?out|timeout|expected time frame", "Der Server antwortet nicht."),
+                  (r"no route|unreachable!|network is unreachable|nicht erreichbar", "Der Server ist nicht erreichbar."),
+                  (r"could not resolve|name or service", "Der Servername lässt sich nicht auflösen."),
+                  (r"closed|reset by peer|broken pipe", "Die SSH-Verbindung wurde während der Prüfung getrennt."),
+                  (r"python", "Auf dem Server fehlt Python 3.")):
+        if re.search(rx, e, re.I):
+            return t
+    return "Die Prüfung ist fehlgeschlagen."
 
 
 def write_history(summary, hosts, gb_info, keep=800):
@@ -599,7 +624,7 @@ def evaluate(args):
     for p in pend:
         h = {"name": p.get("host"), "ip": p.get("ip"), "os": p.get("os"), "pretty": p.get("pretty") or "",
              "proxmox": bool(p.get("proxmox")), "time": p.get("time"), "reboot_required": p.get("reboot_required"),
-             "error": p.get("error"), "health": p.get("health"), "updates": []}
+             "error": error_de(p.get("error")), "error_raw": p.get("error"), "last_ok": p.get("last_ok"), "health": p.get("health"), "updates": []}
         summary["servers"] += 1
         if p.get("error"):
             summary["unreachable"] += 1
@@ -729,6 +754,7 @@ def main():
     ap.add_argument("--max-lookups", type=int, default=3000, help="max. OSV-Detailabfragen pro Lauf")
     ap.add_argument("--greenbone-push", action="store_true")
     ap.add_argument("--greenbone-scan", action="store_true")
+    ap.add_argument("--greenbone-recheck", metavar="NAME")
     ap.add_argument("--greenbone-status", action="store_true")
     ap.add_argument("--greenbone-test", action="store_true")
     args = ap.parse_args()
@@ -751,6 +777,13 @@ def run(args):
         return
     if args.greenbone_status:
         print(json.dumps(greenbone_status(load_settings()), ensure_ascii=False))
+        return
+    if args.greenbone_recheck:
+        cfg = load_settings()
+        if not cfg.get("greenbone_enabled"):
+            return
+        with open(os.path.join(PENDING, os.path.basename(args.greenbone_recheck) + ".json")) as f:
+            greenbone_push(cfg, [json.load(f)["ip"]], scan=True, only=args.greenbone_recheck)
         return
     if args.greenbone_push or args.greenbone_scan:
         ips = []

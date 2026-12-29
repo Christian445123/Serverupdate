@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.0 – 2026-12-29
+
+- **„Jetzt patchen“ behebt genau die gefundenen Schwachstellen:** installiert nur die Updates, die auf diesem Server Lücken schließen. Alle übrigen Updates bleiben für die nächste Welle
+- **Greenbone-Befunde, die kein Update löst:** abgelaufene Zertifikate (selbst ausgestellt oder certbot), schwache SSH-Verfahren und TCP-Zeitstempel werden mit behoben. Das Panel zeigt vorher jede Änderung, einzeln abwählbar
+- **Schutz gegen Aussperren:** Eine SSH-Änderung bleibt nur, wenn danach eine neue Verbindung klappt. Sonst nimmt der Server sie nach 3 Minuten selbst zurück. Schlägt ein neues Zertifikat fehl, kommt das alte zurück
+- **Ergebnis je Schwachstelle:** behoben, Neustart nötig, wartet auf Scan, nicht behoben oder nur von Hand, immer mit Grund. Auf Wunsch scannt Greenbone danach nur diesen Server neu
+- Neuer Befehl `patchweek --fix NAME`
+- Fix: Riss die Verbindung während der Prüfung auf Updates ab, hing der Lauf bis zu zwei Stunden. Tote Verbindungen werden jetzt nach 2 Minuten erkannt, dann folgt ein zweiter Versuch mit neuer Verbindung
+- Fix: Nach einer gescheiterten Prüfung stand „Keine ausstehenden Updates“ neben einem englischen Fehler. Jetzt steht dort auf Deutsch, was los ist und wann die letzte Prüfung geklappt hat
+- Fix: Server ohne verbliebene Greenbone-Befunde behielten die alten Befunde
+- Offene Panel-Seiten laden sich nach „System aktualisieren“ selbst neu
+
 ## 1.7.0 – 2026-12-29
 
 - **Schwachstellen in verständlichem Deutsch:** Statt CVE-Listen stehen je Server die schlimmsten Punkte da: was ein Angreifer damit machen könnte, welcher Bereich betroffen ist und was hilft. Gilt auch für Greenbone-Befunde. Die Texte entstehen in der VM (`erklaerung.py`), es wird nichts an einen Übersetzungsdienst geschickt

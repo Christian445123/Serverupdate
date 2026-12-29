@@ -1,0 +1,21 @@
+---
+# Nach dem Neustart: gelten die Einstellungen wirklich? (ändert nichts)
+- name: "[Schwachstellen] Nachprüfung auf dem Server"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../scripts/remote/vulnfix-linux.py check {{ {'fixes': _fix.config} | to_json | b64encode }}"
+    executable: python3
+  register: _fix_after
+  timeout: 600
+  changed_when: false
+  ignore_errors: true
+
+- name: "[Schwachstellen] Ergebnis der Nachprüfung merken"
+  ansible.builtin.command:
+    argv: [python3, "{{ playbook_dir }}/../scripts/vulnfix.py", note, "{{ inventory_hostname }}"]
+    stdin: "{{ {'after': _r.fixes, 'stale': _r.stale} | to_json }}"
+  vars:
+    _r: "{{ _fix_after.stdout | default('{}', true) | from_json }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when: _r.fixes is defined

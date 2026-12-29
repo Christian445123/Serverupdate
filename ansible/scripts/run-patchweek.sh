@@ -34,6 +34,7 @@
 #     run-patchweek.sh --stop        # laufenden Patch sanft abbrechen (nach dem aktuellen Server)
 #     run-patchweek.sh --kill        # laufenden Patch SOFORT abbrechen (auch mitten im Update)
 #     run-patchweek.sh --doctor      # Vorab-Prüfung: Dienste, Speicher, Server erreichbar?
+#     run-patchweek.sh --fix NAME [--skip IDs] [--scan]   # „Jetzt patchen“: nur die gefundenen Schwachstellen beheben
 #     run-patchweek.sh --monthly     # Monatsbericht des Vormonats jetzt senden
 #     run-patchweek.sh --backup      # Einstellungen sichern (--backup --list | --restore DATEI)
 # =====================================================================
@@ -49,6 +50,7 @@ CHECK=""
 CLEANUP_ONLY=0
 LIMIT=""
 ACTION=patch
+FIX=0; FIX_SKIP=""; FIX_SCAN=0
 SNAP=""
 HANG_HOSTS=""
 STOP_FILE="${ANSIBLE_DIR}/STOP"     # existiert sie, endet der laufende Patch nach dem aktuellen Server
@@ -69,6 +71,9 @@ while [[ $# -gt 0 ]]; do
     --vulns)   ACTION=vulns; shift ;;
     --greenbone-push) ACTION=gbpush; shift ;;
     --greenbone-scan) ACTION=gbscan; shift ;;
+    --fix)     WEEK=server; FIX=1; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
+    --skip)    FIX_SKIP="$2"; [[ "$FIX_SKIP" =~ ^[a-z0-9:,]*$ ]] || { echo "Ungültige Auswahl: $FIX_SKIP" >&2; exit 2; }; shift 2 ;;
+    --scan)    FIX_SCAN=1; shift ;;
     --server)  WEEK=server; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
     --reboot)  ACTION=reboot; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
     --rollback) ACTION=rollback; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2
@@ -83,7 +88,7 @@ while [[ $# -gt 0 ]]; do
     --doctor)  exec bash "${ANSIBLE_DIR}/scripts/doctor.sh" ;;
     --monthly) exec python3 -I "${ANSIBLE_DIR}/scripts/monthly.py" --send ;;
     --backup)  shift; exec bash "${ANSIBLE_DIR}/scripts/backup.sh" "$@" ;;
-    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
 done
@@ -285,7 +290,7 @@ case "$WEEK" in
   1|2|3) set_current "Welle ${WEEK}" "$(group_hosts "patch_week_${WEEK}")" ;;
   4)     set_current "Welle 4 (Proxmox-Hosts)" "$(group_hosts pve_nodes)" ;;
   manual) set_current "Manuell${LIMIT:+ ($LIMIT)}" "$([[ -n "$LIMIT" ]] && echo 1 || group_hosts patch_manual)" ;;
-  server) set_current "Server ${LIMIT}" 1 ;;
+  server) set_current "$([[ $FIX -eq 1 ]] && echo "Schwachstellen beheben" || echo Server) ${LIMIT}" 1 ;;
   5)     set_current "Snapshots aufräumen" ;;
 esac
 
@@ -294,7 +299,10 @@ case "$WEEK" in
   1|2|3) patch_play -e "patch_week=${WEEK}" || RC=$? ;;
   web[123]) : ;;   # nur Webserver, siehe unten
   manual) patch_play -e "patch_week=manual" ${LIMIT:+-e "patch_limit=$LIMIT"} || RC=$? ;;
-  server) patch_play -e "patch_week=server" -e "patch_limit=$LIMIT" || RC=$? ;;
+  server) if [[ $FIX -eq 1 ]]; then
+            python3 -I "${ANSIBLE_DIR}/scripts/vulnfix.py" plan "$LIMIT" --skip "$FIX_SKIP" || exit 1
+            patch_play -e "patch_week=server" -e "patch_limit=$LIMIT" -e patch_fix=true || RC=$?
+          else patch_play -e "patch_week=server" -e "patch_limit=$LIMIT" || RC=$?; fi ;;
   4)     ansible-playbook playbooks/pve-hosts.yml $CHECK || RC=$? ;;
   5)     echo "Tag 29–31: Pufferwoche, nur Snapshot-Aufräumen."
          ansible-playbook playbooks/snapshot-cleanup.yml $CHECK || RC=$? ;;
@@ -310,16 +318,23 @@ WEEK_RC=$RC
 case "$WEEK" in
   web*)   : ;;   # wird je Abschnitt protokolliert
   manual) record_run "Manuell${LIMIT:+ ($LIMIT)}" $WEEK_RC ;;
-  server) record_run "Server ${LIMIT}" $WEEK_RC ;;
+  server) record_run "$([[ $FIX -eq 1 ]] && echo "Schwachstellen beheben:" || echo Server) ${LIMIT}" $WEEK_RC ;;
   5)      record_run "Puffer / Snapshots aufräumen" $WEEK_RC ;;
   *)      record_run "Woche ${WEEK}" $WEEK_RC ;;
 esac
 # Einzelner Server gepatcht -> seine Schwachstellen neu bewerten, damit die Liste im Panel stimmt
-if [[ "$WEEK" == server && -z "$CHECK" && $RC -eq 0 ]]; then
+if [[ "$WEEK" == server && -z "$CHECK" && ( $RC -eq 0 || $FIX -eq 1 ) ]]; then
   set_current "Updates & Schwachstellen prüfen (${LIMIT})"
   mkdir -p "${ANSIBLE_DIR}/status/pending"
   { ansible-playbook playbooks/pending.yml --limit "$LIMIT" && python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" && vuln_followup; } \
     || echo "WARNUNG: Schwachstellen konnten nicht neu bewertet werden."
+  if [[ $FIX -eq 1 ]]; then
+    python3 -I "${ANSIBLE_DIR}/scripts/vulnfix.py" result "$LIMIT" --rc $RC || true
+    if [[ $FIX_SCAN -eq 1 && $RC -eq 0 ]]; then
+      echo "Greenbone soll ${LIMIT} jetzt neu scannen, das Panel liest das Ergebnis danach selbst ein."
+      python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" --greenbone-recheck "$LIMIT" || echo "Hinweis: Nachprüfung in Greenbone konnte nicht gestartet werden."
+    fi
+  fi
 fi
 WEB_RC=0
 for P in ${WEB_PARTS[@]+"${WEB_PARTS[@]}"}; do

@@ -162,7 +162,7 @@ Um 06:15, 12:15 und 18:15 (und auf Knopfdruck) werden die ausstehenden Updates a
 | mittel / niedrig | CVSS ≥ 4 bzw. darunter |
 | Sicherheit | Sicherheitsupdate ohne bekannte Einstufung |
 
-Greenbone-Befunde (letzter Bericht je Aufgabe, QoD ≥ 70) werden daneben angezeigt. Bei kritischen Funden ist der empfohlene Weg ein außerplanmäßiger Lauf für den betroffenen Server („Jetzt patchen“ im Reiter Schwachstellen) statt auf die nächste Welle zu warten.
+Greenbone-Befunde (letzter Bericht je Aufgabe, QoD ≥ 70) werden daneben angezeigt. Bei kritischen Funden ist der empfohlene Weg ein außerplanmäßiger Lauf für den betroffenen Server („Jetzt patchen“ im Reiter Schwachstellen) statt auf die nächste Welle zu warten. Er behebt nur die gefundenen Schwachstellen und prüft jede danach nach. Geänderte Einstellungen stehen vorher in der Rückfrage, SSH-Änderungen nimmt der Server ohne bestätigte neue Verbindung selbst zurück.
 
 Neue kritische oder aktiv ausgenutzte Lücken werden einmal gemeldet, als Push und immer auch per E-Mail, weil ein Push nur aus dem eigenen Netz unterwegs nicht ankommen kann. Nach einem Scan oder einer Prüfung wird nie automatisch installiert. Am 1. des Monats fasst ein Bericht Updates, Fehler und offene Lücken zusammen.
 

@@ -7,6 +7,8 @@
 #           ansible-playbook playbooks/patch-week.yml -e patch_week=manual -e patch_limit=server1
 #           ansible-playbook playbooks/patch-week.yml -e patch_week=web2      (Webserver Abschnitt 2)
 #           ansible-playbook playbooks/patch-week.yml -e patch_week=server -e patch_limit=web01  (ein Server, egal welche Welle)
+#           … -e patch_week=server -e patch_limit=web01 -e patch_fix=true   („Jetzt patchen“: nur die gefundenen
+#             Schwachstellen beheben, Plan aus status/.fix/<server>.json, siehe scripts/vulnfix.py)
 #  Testlauf: zusätzlich --check (keine Änderungen, keine Snapshots)
 # =====================================================================
 
@@ -51,6 +53,7 @@
     - name: Server-Optionen laden, Zeitmessung starten
       ansible.builtin.set_fact:
         _t0: "{{ now().timestamp() | int }}"
+        _fix: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../status/.fix/' ~ inventory_hostname ~ '.json') | from_json) if patch_fix | default(false) | bool else {} }}"
         _hostopts: "{{ ((lookup('ansible.builtin.file', playbook_dir ~ '/../hostopts.json', errors='ignore') | default('{}', true)) | from_json).get(inventory_hostname, {}) }}"
 
     - name: Ausnahme-Tag heute?
@@ -134,10 +137,14 @@
                  if ansible_facts.os_family == 'Debian'
                  else (_pending_rh.stdout_lines | default([]) | select('match', '^\\S+\\.\\S+\\s') | list | length) }}
 
+        - name: "[Schwachstellen] Welche der betroffenen Pakete haben jetzt ein Update?"
+          ansible.builtin.include_tasks: ../tasks/vulnfix_count.yml
+          when: _fix | length > 0
+
         - name: Sicherung vor Update (Snapshot/vzdump)
           ansible.builtin.include_tasks: ../tasks/pre_update_backup.yml
           when:
-            - pending_count | int > 0
+            - pending_count | int > 0 or _fix.config | default([]) | length > 0
             - not ansible_check_mode
             - (pre_update_method | default('snapshot')) != 'none'
             - not (external_server | default(false) | bool)     # externe Server: kein Proxmox -> keine Sicherung
@@ -145,6 +152,10 @@
         - name: Zeit nach Sicherung
           ansible.builtin.set_fact:
             _t_snap: "{{ now().timestamp() | int }}"
+
+        - name: "[Schwachstellen] Gefundene Schwachstellen beheben"
+          ansible.builtin.include_tasks: ../tasks/vulnfix_apply.yml
+          when: _fix | length > 0 and not ansible_check_mode
 
         - name: "[Debian] Updates installieren"
           ansible.builtin.apt:
@@ -156,6 +167,7 @@
             DEBIAN_FRONTEND: noninteractive
           when:
             - pending_count | int > 0
+            - _fix | length == 0
             - ansible_facts.os_family == 'Debian'
 
         - name: "[RedHat] Updates installieren"
@@ -166,6 +178,7 @@
             exclude: "{{ _hostopts.hold | default([]) }}"
           when:
             - pending_count | int > 0
+            - _fix | length == 0
             - ansible_facts.os_family == 'RedHat'
 
         - name: Zeit nach Paket-Installation
@@ -175,7 +188,7 @@
         # ---------------- Docker-Container ----------------
         - name: Docker-Container aktualisieren
           ansible.builtin.include_tasks: ../tasks/docker_update.yml
-          when: docker_update | default(true) | bool
+          when: docker_update | default(true) | bool and _fix | length == 0
 
         - name: Zeit nach Docker
           ansible.builtin.set_fact:
@@ -198,7 +211,7 @@
 
         - name: Neustart-Status zusammenfassen
           ansible.builtin.set_fact:
-            _guest_needs_reboot: "{{ (_rr_deb.stat.exists | default(false)) if ansible_facts.os_family == 'Debian' else (_rr_rh.rc | default(0) == 1) }}"
+            _guest_needs_reboot: "{{ ((_rr_deb.stat.exists | default(false)) if ansible_facts.os_family == 'Debian' else (_rr_rh.rc | default(0) == 1)) or (_fix_stale | default([]) | length > 0) }}"
 
         - name: Neustart durchführen
           ansible.builtin.reboot:
@@ -250,6 +263,10 @@
     - name: Läuft wieder alles wie vor dem Update?
       ansible.builtin.include_tasks: ../tasks/services_after.yml
       when: not ansible_check_mode
+
+    - name: "[Schwachstellen] Einstellungen nachprüfen"
+      ansible.builtin.include_tasks: ../tasks/vulnfix_check.yml
+      when: _fix | length > 0 and not ansible_check_mode
 
     - name: Funktionsprüfung
       ansible.builtin.include_tasks: ../tasks/health_check.yml
@@ -307,6 +324,7 @@
     - name: Server-Optionen laden, Zeitmessung starten
       ansible.builtin.set_fact:
         _t0: "{{ now().timestamp() | int }}"
+        _fix: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../status/.fix/' ~ inventory_hostname ~ '.json') | from_json) if patch_fix | default(false) | bool else {} }}"
         _hostopts: "{{ ((lookup('ansible.builtin.file', playbook_dir ~ '/../hostopts.json', errors='ignore') | default('{}', true)) | from_json).get(inventory_hostname, {}) }}"
 
     - name: Ausnahme-Tag heute?
@@ -341,7 +359,8 @@
         - name: "[Windows] Ausstehende Updates suchen"
           ansible.windows.win_updates:
             state: searched
-            category_names: "{{ win_update_categories }}"
+            category_names: "{{ ['*'] if _fix | length > 0 else win_update_categories }}"
+            accept_list: "{{ (_fix.kbs or ['kein Update']) if _fix | length > 0 else omit }}"     # „Jetzt patchen“: nur diese KB-Nummern
             reject_list: "{{ _hostopts.hold | default([]) }}"
             skip_optional: true
           register: _win_search
@@ -373,7 +392,8 @@
         - name: "[Windows] Updates installieren (startet bei Bedarf neu und macht weiter)"
           ansible.windows.win_updates:
             state: installed
-            category_names: "{{ win_update_categories }}"
+            category_names: "{{ ['*'] if _fix | length > 0 else win_update_categories }}"
+            accept_list: "{{ (_fix.kbs or ['kein Update']) if _fix | length > 0 else omit }}"     # „Jetzt patchen“: nur diese KB-Nummern
             reject_list: "{{ _hostopts.hold | default([]) }}"
             skip_optional: true
             reboot: "{{ reboot_allowed | bool }}"

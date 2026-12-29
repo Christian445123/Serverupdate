@@ -186,6 +186,13 @@ def build_args(b):
         if b.get("confirm") != srv:
             raise ValueError("Zur Bestätigung den Servernamen eintippen.")
         return ["--rollback", srv] + ([snap] if snap else []), f"Rollback {srv}" + (f" → {snap}" if snap else "")
+    if a == "fix":
+        srv, skip = str(b.get("server") or ""), [str(x) for x in b.get("skip") or []]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", srv):
+            raise ValueError("ungültiger Servername")
+        if not all(re.fullmatch(r"[a-z]+:\d*", x) for x in skip):
+            raise ValueError("ungültige Auswahl")
+        return ["--fix", srv] + (["--skip", ",".join(skip)] if skip else []) + (["--scan"] if b.get("scan") else []), f"Schwachstellen beheben {srv}"
     if a == "services":
         srv = str(b.get("server") or "")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", srv):
@@ -419,6 +426,11 @@ STATUS_JSON = os.path.join(BASE, "status", "status.json")
 PAUSE_FILE = os.path.join(BASE, "PAUSE")
 
 
+def page_id():
+    """Kennung der Oberfläche: ändert sie sich (System aktualisiert), laden offene Browser-Tabs neu."""
+    return str(int(os.path.getmtime(PAGE_FILE)))
+
+
 def read_status(refresh=False):
     if refresh or not os.path.exists(STATUS_JSON):
         subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "status.py")], capture_output=True, timeout=120)
@@ -506,6 +518,7 @@ SETTINGS_FILE = os.path.join(BASE, "settings.json")
 notifier = load("notify", "notify.py")
 livemod = load("live", "live.py")
 certmod = load("certs", "certs.py")
+vulnfix = load("vulnfix", "vulnfix.py")
 
 
 def request_stop():
@@ -718,7 +731,27 @@ def vulns_get():
     info = patch_info() if d else {}
     for h in d.get("hosts", []):
         h["patch"] = info.get(h.get("name")) or {"ok": False, "why": "nicht im Update-Plan (Modus „nie“?)"}
+        h["fixed"] = status_file(os.path.join("fixes", f"{h.get('name')}.json")) or None
+        try:
+            p = vulnfix.plan(h["name"], h)
+            h["fixable"] = len(p["updates"]) + len(p["config"])
+        except (SystemExit, KeyError, TypeError):
+            h["fixable"] = 0
     return d
+
+
+def fix_plan(name):
+    """Was „Jetzt patchen“ bei diesem Server tun würde (für die Rückfrage im Panel)"""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise RuntimeError("ungültiger Servername")
+    try:
+        p = vulnfix.plan(name)
+    except SystemExit as e:
+        raise RuntimeError(str(e)) from e
+    p["patch"] = patch_info().get(name) or {}
+    p["paused"] = os.path.exists(PAUSE_FILE)
+    p["greenbone"] = bool(notifier.load().get("greenbone_enabled"))
+    return p
 
 
 def vulns_history(days=90):
@@ -1368,6 +1401,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -1379,7 +1413,7 @@ class H(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 with open(PAGE_FILE, encoding="utf-8") as f:
-                    return self.send(200, f.read(), "text/html")
+                    return self.send(200, f.read().replace("__PAGE_ID__", page_id()), "text/html")
             if path == "/api/servers":
                 with LOCK:
                     return self.send(200, json.dumps(collect(refresh), ensure_ascii=False))
@@ -1390,7 +1424,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(schedule_get(q.get("from", [None])[0], int(q.get("n", ["3"])[0])),
                                                  ensure_ascii=False))
             if path == "/api/job":
-                return self.send(200, json.dumps(job_state(), ensure_ascii=False))
+                return self.send(200, json.dumps(dict(job_state(), page=page_id()), ensure_ascii=False))
             if path == "/api/snapshots":
                 return self.send(200, json.dumps(snapshots(), ensure_ascii=False))
             if path == "/api/settings":
@@ -1425,6 +1459,12 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/patch-info":
                 q = urllib.parse.parse_qs(url.query)
                 return self.send(200, json.dumps(patch_info().get(q.get("server", [""])[0]) or {}, ensure_ascii=False))
+            if path == "/api/fix-plan":
+                q = urllib.parse.parse_qs(url.query)
+                try:
+                    return self.send(200, json.dumps(fix_plan(q.get("server", [""])[0]), ensure_ascii=False))
+                except RuntimeError as e:
+                    return self.send(409, json.dumps({"error": str(e)}, ensure_ascii=False))
             if path == "/api/report":
                 q = urllib.parse.parse_qs(url.query)
                 r = subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "monthly.py"), "--html", "--month",

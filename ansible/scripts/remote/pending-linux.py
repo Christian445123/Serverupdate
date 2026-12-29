@@ -5,13 +5,22 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 
 
 def sh(cmd, timeout=600):
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout,
-                       env=dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive"))
-    return r.returncode, r.stdout
+    # eigene Prozessgruppe: hängt apt, werden auch seine Unterprozesse beendet (sonst wartet die Prüfung stundenlang)
+    p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         universal_newlines=True, start_new_session=True,
+                         env=dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive"))
+    try:
+        out = p.communicate(timeout=timeout)[0]
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        return 124, ""
 
 
 def os_release():
@@ -26,7 +35,7 @@ def os_release():
 
 
 def apt():
-    sh("apt-get update -qq", timeout=900)
+    sh("apt-get update -qq", timeout=300)
     _, out = sh("apt list --upgradable 2>/dev/null")
     pkgs = []
     for line in out.splitlines():

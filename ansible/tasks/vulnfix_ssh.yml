@@ -1,0 +1,22 @@
+---
+- name: "[SSH] Über eine neue Verbindung bestätigen"
+  block:
+    - name: "[SSH] Bestehende Verbindung schließen"
+      ansible.builtin.meta: reset_connection
+
+    - name: "[SSH] Neue Verbindung aufbauen"
+      ansible.builtin.wait_for_connection:
+        timeout: 60
+
+    - name: "[SSH] Änderung behalten"
+      ansible.builtin.script:
+        cmd: "{{ playbook_dir }}/../scripts/remote/vulnfix-linux.py confirm"
+        executable: python3
+      register: _fix_ssh
+      changed_when: false
+      failed_when: not (_fix_ssh.stdout | default('{}', true) | from_json).ok | default(false)
+  rescue:
+    - name: "[SSH] Warten, bis der Server die Änderung zurückgenommen hat"
+      ansible.builtin.wait_for_connection:
+        delay: 190
+        timeout: 120

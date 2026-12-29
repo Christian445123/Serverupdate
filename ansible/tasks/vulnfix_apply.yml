@@ -1,0 +1,54 @@
+---
+# „Jetzt patchen“: genau die gefundenen Schwachstellen beheben (scripts/remote/vulnfix-linux.py).
+# Was mit jedem Punkt passiert ist, landet in status/.fix/<server>.json und am Ende im Panel.
+- name: "[Schwachstellen] Updates mit Sicherheitslücken installieren"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../scripts/remote/vulnfix-linux.py install {{ {'groups': _fix.groups, 'hold': _hostopts.hold | default([])} | to_json | b64encode }}"
+    executable: python3
+  register: _fix_inst
+  changed_when: (_fix_inst.stdout | from_json).installed > 0
+
+- name: "[Schwachstellen] Ergebnis der Updates merken"
+  ansible.builtin.command:
+    argv: [python3, "{{ playbook_dir }}/../scripts/vulnfix.py", note, "{{ inventory_hostname }}"]
+    stdin: "{{ {'install': (_fix_inst.stdout | from_json).groups} | to_json }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: "[Schwachstellen] Einstellungen ändern (Zertifikat, SSH, TCP)"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../scripts/remote/vulnfix-linux.py config {{ {'fixes': _fix.config} | to_json | b64encode }}"
+    executable: python3
+  register: _fix_conf
+  changed_when: (_fix_conf.stdout | from_json).fixes | dict2items | selectattr('value.state', 'in', ['fixed', 'confirm']) | list | length > 0
+  when: _fix.config | length > 0
+
+# Eine geänderte SSH-Einstellung bleibt nur, wenn danach eine NEUE Verbindung klappt.
+# Sonst nimmt der Server sie nach 3 Minuten selbst zurück.
+- name: "[Schwachstellen] SSH mit neuer Verbindung bestätigen"
+  ansible.builtin.include_tasks: vulnfix_ssh.yml
+  when:
+    - _fix.config | length > 0
+    - (_fix_conf.stdout | from_json).fixes | dict2items | selectattr('value.state', 'equalto', 'confirm') | list | length > 0
+
+- name: "[Schwachstellen] Ergebnis der Einstellungen merken"
+  ansible.builtin.command:
+    argv: [python3, "{{ playbook_dir }}/../scripts/vulnfix.py", note, "{{ inventory_hostname }}"]
+    stdin: "{{ {'fixes': (_fix_conf.stdout | from_json).fixes} | to_json }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when: _fix.config | length > 0
+
+- name: "[Schwachstellen] Laufen noch Dienste mit alten Bibliotheken?"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../scripts/remote/vulnfix-linux.py stale"
+    executable: python3
+  register: _fix_old
+  changed_when: false
+  when: (_fix_inst.stdout | from_json).installed > 0
+
+- name: "[Schwachstellen] Dann ist ein Neustart nötig"
+  ansible.builtin.set_fact:
+    _fix_stale: "{{ (_fix_old.stdout | from_json).stale if _fix_old.stdout is defined else [] }}"

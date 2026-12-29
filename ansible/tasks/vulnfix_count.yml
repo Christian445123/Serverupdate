@@ -1,0 +1,13 @@
+---
+# „Jetzt patchen“: von den betroffenen Paketen nur die zählen, die wirklich noch ein Update haben
+- name: "[Schwachstellen] Betroffene Pakete prüfen"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../scripts/remote/vulnfix-linux.py count {{ {'groups': _fix.groups, 'hold': _hostopts.hold | default([])} | to_json | b64encode }}"
+    executable: python3
+  register: _fix_count
+  changed_when: false
+  check_mode: false
+
+- name: "[Schwachstellen] Anzahl übernehmen"
+  ansible.builtin.set_fact:
+    pending_count: "{{ (_fix_count.stdout | from_json).packages | length }}"

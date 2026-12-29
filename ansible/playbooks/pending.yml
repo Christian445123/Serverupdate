@@ -13,16 +13,30 @@
   become: "{{ guest_become | default(false) }}"
   ignore_unreachable: true
   strategy: free
+  vars:       # Zeitpunkt der letzten geglückten Prüfung, falls diese hier scheitert
+    _prev: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../status/pending/' ~ inventory_hostname ~ '.json', errors='ignore') | default('{}', true) | from_json }}"
+    _last_ok: "{{ _prev.last_ok | default('') if _prev.error is defined else _prev.time | default('') }}"
   tasks:
     - name: Updates ermitteln
       ansible.builtin.script:
         cmd: ../scripts/remote/pending-linux.py
         executable: python3
       register: _p
+      timeout: 900           # eine tote Verbindung darf die Prüfung nicht stundenlang aufhalten
       changed_when: false
       check_mode: false
       failed_when: false
       ignore_errors: true
+
+    # z. B. direkt nach einem Neustart: Verbindung abgerissen -> mit neuer Verbindung noch einmal
+    - name: Noch einmal mit neuer Verbindung
+      ansible.builtin.include_tasks: ../tasks/pending_retry.yml
+      when: _p.unreachable | default(false) or _p.rc | default(1) != 0
+
+    - name: Ergebnis übernehmen
+      ansible.builtin.set_fact:
+        _p: "{{ _p2 }}"
+      when: _p2 is defined and _p2.rc | default(1) == 0
 
     - name: Ergebnis ablegen
       ansible.builtin.copy:
@@ -30,7 +44,7 @@
         mode: "0644"
         content: >-
           {{ ((_p.stdout | from_json) if (_p.rc | default(1)) == 0 and (_p.stdout | default('') | trim | length > 0) else {'error': ((_p.stderr | default(_p.msg | default('nicht erreichbar'))) | trim | truncate(300))})
-             | combine({'host': inventory_hostname, 'ip': ansible_host | default(inventory_hostname), 'os': 'linux',
+             | combine({'host': inventory_hostname, 'ip': ansible_host | default(inventory_hostname), 'os': 'linux', 'last_ok': _last_ok,
                         'proxmox': inventory_hostname in groups['pve_nodes'], 'time': lookup('pipe', 'date -Iseconds')})
              | to_nice_json }}
       delegate_to: localhost
@@ -42,6 +56,9 @@
   gather_facts: false
   ignore_unreachable: true
   strategy: free
+  vars:       # Zeitpunkt der letzten geglückten Prüfung, falls diese hier scheitert
+    _prev: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../status/pending/' ~ inventory_hostname ~ '.json', errors='ignore') | default('{}', true) | from_json }}"
+    _last_ok: "{{ _prev.last_ok | default('') if _prev.error is defined else _prev.time | default('') }}"
   tasks:
     - name: Windows-Updates suchen (alle Kategorien, ohne optionale)
       ansible.windows.win_updates:
@@ -93,7 +110,7 @@
                'reboot_required': (_wr.output | default([false]) | first | default(false)) | bool}
               if (_wu.failed is not defined or not _wu.failed) and _wu.unreachable is not defined
               else {'error': (_wu.msg | default('nicht erreichbar')) | truncate(300)})
-             | combine({'host': inventory_hostname, 'ip': ansible_host | default(inventory_hostname), 'os': 'windows',
+             | combine({'host': inventory_hostname, 'ip': ansible_host | default(inventory_hostname), 'os': 'windows', 'last_ok': _last_ok,
                         'time': lookup('pipe', 'date -Iseconds')})
              | to_nice_json }}
       delegate_to: localhost
