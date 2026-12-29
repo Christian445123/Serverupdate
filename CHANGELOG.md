@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 – 2026-12-29
+
+- **Laufender Greenbone-Scan im Panel:** Aufgabe, Fortschritt und Startzeit stehen oben auf jeder Seite, auch bei Scans, die direkt in Greenbone gestartet wurden
+- Solange ein Scan läuft, kann kein neuer gestartet werden (Panel, `/api/run` und `patchweek --greenbone-scan`)
+- **Nach dem Scan** werden Greenbone-Ergebnisse und ausstehende Updates aller Server automatisch neu eingelesen (es wird nichts installiert)
+- „Jetzt prüfen“ und „Greenbone-Scan starten“ sind gesperrt, während ein anderer Lauf aktiv ist; nach einer Prüfung lädt die Liste von selbst neu
+
 ## 1.4.0 – 2026-12-29
 
 Führt die beiden getrennten Entwicklungsstände 1.2.0 (GitHub) und 1.3.1 zusammen.

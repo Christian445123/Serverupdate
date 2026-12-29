@@ -178,6 +178,8 @@ Die Listen werden in `/var/lib/ansible-patch/cve` zwischengespeichert. Die VM br
 
 **Greenbone anbinden:** GMP über TLS (Port 9390), oder per SSH zum Greenbone-Host und dort `socat` auf den gvmd-Socket (bei den Community-Containern liegt er im Volume `greenbone-community-edition_gvmd_socket_vol`). Benutzer und Passwort trägst du im Panel ein; das Passwort liegt nur in `settings.json` (Rechte 600).
 
+**Laufender Scan:** Läuft in Greenbone ein Scan, zeigt das Panel oben auf jeder Seite Aufgabe, Fortschritt und Startzeit, auch wenn der Scan direkt in Greenbone gestartet wurde. Solange er läuft, lässt sich weder im Panel noch mit `patchweek --greenbone-scan` ein neuer starten. Ist der Scan fertig, startet das Panel von selbst „Updates & Schwachstellen prüfen“ für alle Server (auch ohne offenen Browser; läuft gerade ein Patch, danach). Installiert wird dabei nichts.
+
 Kein Zugang zur Greenbone-VM (keine Konsole, Passwort unbekannt)? Auf dem Proxmox-Host, auf dem sie läuft:
 `bash install-ansible-proxmox.sh --greenbone --ip <greenbone-ip> --password <neues-passwort>`
 Das setzt das root-Passwort, erlaubt SSH für root, legt den Benutzer `greenbone` an, trägt den Key der Ansible-VM ein und installiert `socat`. Mit Guest-Agent ohne Neustart, sonst wird die VM kurz heruntergefahren und die Disk mit `virt-customize` geändert.

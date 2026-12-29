@@ -552,6 +552,98 @@ def greenbone_test(b):
     return {"ok": False, "message": ((r.stderr.strip().splitlines() or ["unbekannter Fehler"])[-1])[:300]}
 
 
+GB = {"t": 0.0, "data": None}
+GB_LOCK = threading.Lock()   # nur eine Abfrage gleichzeitig
+GB_WAKE = threading.Event()
+# merkt sich laufende Scans, damit ihr Ende auch nach einem Neustart erkannt wird
+GB_FILE = os.environ.get("WEBADMIN_SCAN_STATE", "/var/lib/ansible-patch/greenbone-scan.json")
+
+
+def scan_state(new=None):
+    if new is None:
+        try:
+            with open(GB_FILE) as f:
+                d = json.load(f)
+            return {"active": list(d["active"]), "refresh": bool(d["refresh"])}
+        except (OSError, ValueError, KeyError, TypeError):
+            return {"active": [], "refresh": False}
+    os.makedirs(os.path.dirname(GB_FILE), exist_ok=True)
+    with open(GB_FILE + ".tmp", "w") as f:
+        json.dump(new, f)
+    os.replace(GB_FILE + ".tmp", GB_FILE)
+    return new
+
+
+def track_scans(running):
+    """Ist ein vorher laufender Scan nicht mehr aktiv, sollen alle Server neu geprüft werden."""
+    st, now = scan_state(), sorted(s["id"] for s in running)
+    done = set(st["active"]) - set(now)
+    if done or now != st["active"]:
+        scan_state({"active": now, "refresh": st["refresh"] or bool(done)})
+    if done:
+        GB_WAKE.set()
+
+
+def scan_watch():
+    """Läuft im Hintergrund, auch ohne offenen Browser: nach dem Scan-Ende „Updates & Schwachstellen
+    prüfen“ starten (Ergebnisse und ausstehende Updates neu einlesen, es wird nichts installiert)."""
+    while True:
+        wait = 300
+        try:
+            d = greenbone_scan()
+            if d["running"]:
+                wait = 60
+            with GB_LOCK:
+                due = scan_state()["refresh"]
+            if due and d["enabled"]:
+                wait = 60                       # läuft gerade etwas anderes: später noch einmal
+                with LOCK:
+                    if not job_state()["running"]:
+                        start_job({"action": "vulns"})
+                        with GB_LOCK:
+                            scan_state(dict(scan_state(), refresh=False))
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"webadmin: Greenbone-Überwachung: {e}\n")
+        GB_WAKE.wait(wait)
+        GB_WAKE.clear()
+
+
+def greenbone_scan(refresh=False):
+    """Laufende Scans direkt aus Greenbone (kurz zwischengespeichert, da mehrere Browser fragen können).
+    Ist Greenbone nicht erreichbar, bleibt der letzte bekannte Stand mit "error" erhalten."""
+    asked = time.time()
+    with GB_LOCK:
+        if not notifier.load().get("greenbone_enabled"):
+            GB.update(t=0.0, data=None)
+            return {"enabled": False, "running": []}
+        old = GB["data"]
+        # während des Wartens frisch abgefragt -> auch bei refresh nicht noch einmal
+        if old and (GB["t"] >= asked or (not refresh and time.time() - GB["t"] < (60 if old.get("error") else 15))):
+            return old
+        try:
+            r = subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "vulns.py"), "--greenbone-status"],
+                               capture_output=True, text=True, timeout=45)
+            if r.returncode:
+                raise RuntimeError((r.stderr.strip().splitlines() or ["unbekannter Fehler"])[-1])
+            d = {"enabled": True, "running": json.loads(r.stdout),
+                 "checked": datetime.datetime.now().isoformat(timespec="seconds")}
+            track_scans(d["running"])
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            msg = "Greenbone antwortet nicht" if isinstance(e, subprocess.TimeoutExpired) else str(e)[:300]
+            d = {"enabled": True, "running": (old or {}).get("running", []), "checked": (old or {}).get("checked"),
+                 "error": msg}
+        GB.update(t=time.time(), data=d)
+        return d
+
+
+def refuse_if_scanning():
+    """Vor dem Start frisch nachsehen. Ist Greenbone nicht erreichbar, meldet der Lauf selbst den Fehler."""
+    d = greenbone_scan(refresh=True)
+    if d["running"] and not d.get("error"):
+        s = d["running"][0]
+        raise RuntimeError(f"In Greenbone läuft bereits ein Scan („{s['name']}“, {s['progress']} %).")
+
+
 def vulns_get():
     try:
         with open(os.path.join(BASE, "status", "vulns.json")) as f:
@@ -595,6 +687,7 @@ def settings_save(b):
         s["update_token"] = "" if b["update_token"] == "-" else str(b["update_token"]).strip()
     if isinstance(b.get("greenbone"), dict):
         greenbone_save(s, b["greenbone"])
+        GB.update(t=0.0, data=None)                    # neue Zugangsdaten -> neu abfragen
     tmp = SETTINGS_FILE + ".tmp"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(s, f, indent=2, ensure_ascii=False)
@@ -1118,6 +1211,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps({"role": self.role, "viewer_set": bool(viewer_password())}))
             if path == "/api/vulns":
                 return self.send(200, vulns_get())
+            if path == "/api/greenbone-scan":
+                return self.send(200, json.dumps(greenbone_scan(refresh), ensure_ascii=False))
             if path == "/api/stats":
                 q = urllib.parse.parse_qs(url.query)
                 return self.send(200, json.dumps(stats(q.get("months", ["6"])[0]), ensure_ascii=False))
@@ -1191,8 +1286,11 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/run":
             try:
                 n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if body.get("action") == "gbscan":
+                    refuse_if_scanning()
                 with LOCK:
-                    start_job(json.loads(self.rfile.read(n) or b"{}"))
+                    start_job(body)
                 return self.send(200, '{"ok":true}')
             except (ValueError, RuntimeError) as e:
                 return self.send(409, json.dumps({"error": str(e)}, ensure_ascii=False))
@@ -1219,4 +1317,5 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"Patch-Plan Weboberfläche auf Port {PORT}")
     threading.Thread(target=warm, daemon=True).start()
+    threading.Thread(target=scan_watch, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

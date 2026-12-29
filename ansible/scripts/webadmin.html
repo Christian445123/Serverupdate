@@ -112,8 +112,8 @@ tr.grp td{background:var(--card2);color:var(--mut);font-size:12px;font-weight:60
 .toast.err{border-left-color:var(--err)}
 @keyframes in{from{opacity:0;transform:translateY(6px)}}
 [hidden]{display:none!important}
-#runBanner{display:flex;align-items:center;gap:14px;padding:12px 18px;margin-bottom:20px;border-color:rgba(96,165,250,.45);background:linear-gradient(90deg,rgba(96,165,250,.14),rgba(96,165,250,.04))}
-#runBanner b{color:#bfdbfe}#runBanner .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#runBanner,#scanBanner{display:flex;align-items:center;gap:14px;padding:12px 18px;margin-bottom:20px;border-color:rgba(96,165,250,.45);background:linear-gradient(90deg,rgba(96,165,250,.14),rgba(96,165,250,.04))}
+#runBanner b,#scanBanner b{color:#bfdbfe}#runBanner .sub,#scanBanner .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pulse{width:12px;height:12px;border-radius:50%;background:var(--info);flex:none;box-shadow:0 0 0 0 rgba(96,165,250,.7);animation:pl 1.6s infinite}
 @keyframes pl{70%{box-shadow:0 0 0 10px rgba(96,165,250,0)}100%{box-shadow:0 0 0 0 rgba(96,165,250,0)}}
 .btn{text-decoration:none}
@@ -193,6 +193,7 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
 </aside>
 <main>
 <div id="runBanner" class="card" hidden><span class="pulse"></span><div style="min-width:0;flex:1"><div style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap"><b id="rbTitle"></b><span id="rbEta" class="eta"></span></div><div class="pbar"><i id="rbBar"></i></div><div class="sub" id="rbSub"></div></div><a href="#live" class="btn ghost" style="margin-left:auto" title="Direkt auf dem Server mitschauen, Website-Status">Server live</a><a href="#run" class="btn ghost">Log</a><button class="ghost" id="rbStop" title="Der aktuelle Server wird noch fertig aktualisiert, danach endet der Lauf.">Lauf abbrechen</button></div>
+<div id="scanBanner" class="card" role="status" hidden><span class="pulse"></span><div style="min-width:0;flex:1"><div style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap"><b id="sbTitle"></b><span id="sbPct" class="eta"></span></div><div class="pbar"><i id="sbBar"></i></div><div class="sub" id="sbSub"></div></div><a href="#vulns" class="btn ghost" style="margin-left:auto">Schwachstellen</a></div>
 
 <!-- Übersicht -->
 <section id="s-overview">
@@ -486,20 +487,20 @@ function colorLog(t){return esc(t).split('\n').map(l=>{
  if(/^(skipping|included):/.test(l))return`<span class="sk">${l}</span>`;if(/^(===|\[discover\])/.test(l))return`<span class="hd">${l}</span>`;return l}).join('\n')}
 function setJobSide(j){const e=$('#sideJob');if(!j)return;e.className='pill '+(j.running?'p-info':'p-mut');e.innerHTML=j.running?'läuft':'frei';
  document.title=(j.running?'● ':'')+'Patch-Management'}
-let timer=null,lastLen=-1,wasRun=false;
+let timer=null,lastLen=-1,wasRun=false,JRUN='';
 function mins(t){if(!t)return'';const m=Math.max(0,Math.round((Date.now()-new Date(t))/60000));return m<60?m+' Min.':Math.floor(m/60)+' Std. '+(m%60)+' Min.'}
 function etaTxt(p){if(!p||p.eta_min==null)return'';const end=new Date(Date.now()+p.eta_min*60000);
  return `${p.done}/${p.total} Server · noch ca. ${p.eta_min<60?p.eta_min+' Min.':Math.floor(p.eta_min/60)+' Std. '+(p.eta_min%60)+' Min.'} <small>(fertig ~${end.toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'})}${p.estimated?', Schätzung':''})</small>`}
 function updBanner(j){const b=$('#runBanner');b.hidden=!j.running;if(!j.running)return;
- $('#rbTitle').textContent=(j.stopping?'Wird abgebrochen: ':'Patch läuft: ')+j.label;const sb=$('#rbStop');if(!sb.querySelector('.spin')){sb.dataset.stopping=j.stopping?'1':'';sb.textContent=j.stopping?'Sofort abbrechen …':'Lauf abbrechen';sb.classList.toggle('danger',!!j.stopping);sb.classList.toggle('ghost',!j.stopping)}$('#rbEta').innerHTML=etaTxt(j.progress);
+ $('#rbTitle').textContent=(j.stopping?'Wird abgebrochen: ':/^(Updates &|Greenbone)/.test(j.label)?'Läuft gerade: ':'Patch läuft: ')+j.label;const sb=$('#rbStop');if(!sb.querySelector('.spin')){sb.dataset.stopping=j.stopping?'1':'';sb.textContent=j.stopping?'Sofort abbrechen …':'Lauf abbrechen';sb.classList.toggle('danger',!!j.stopping);sb.classList.toggle('ghost',!j.stopping)}$('#rbEta').innerHTML=etaTxt(j.progress);
  const p=j.progress||{};$('#rbBar').style.width=(p.total?Math.max(3,Math.round(100*p.done/p.total)):3)+'%';
  $('#rbSub').textContent=`seit ${j.since?new Date(j.since).toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'})+' ('+mins(j.since)+')':j.started}`+(j.host?` · gerade: ${j.host}`:'')+(j.task?` – ${j.task}`:'')+(j.source==='extern'?' · gestartet vom Zeitplan/Konsole':'')}
 async function poll(){let j;try{j=await api('api/job')}catch(e){return}
  setJobSide(j);updBanner(j);$('#jl').textContent=j.label?`${j.label} · gestartet ${j.started}`+(j.running&&j.host?` · gerade: ${j.host}${j.task?' – '+j.task:''}`:''):'Kein Lauf gestartet';
  $('#js').innerHTML=j.running?'<span class="pill p-info"><span class="spin" style="width:10px;height:10px"></span> läuft</span>':(j.rc==null?'':(j.rc===0?'<span class="pill p-ok">erfolgreich</span>':j.rc===130?'<span class="pill p-warn">abgebrochen</span>':`<span class="pill p-err">Fehler (rc=${j.rc})</span>`));
  if(j.log&&j.log.length!==lastLen){lastLen=j.log.length;const L=$('#log');L.innerHTML=colorLog(j.log);if($('#follow').checked)L.scrollTop=L.scrollHeight}
- $$('#s-run button[data-a]').forEach(b=>b.disabled=j.running);clearTimeout(timer);
- if(j.running){wasRun=true;if(location.hash==='#run')timer=setTimeout(poll,1500)}else if(wasRun){wasRun=false;loadOverview();toast(j.rc===0?'Lauf beendet: erfolgreich':j.rc===130?'Lauf abgebrochen':'Lauf beendet: Fehler',j.rc!==0);if(location.hash==='#snaps')loadSnaps()}}
+ $$('#s-run button[data-a]').forEach(b=>b.disabled=j.running);JRUN=j.running?j.label:'';scanButtons();clearTimeout(timer);
+ if(j.running){wasRun=true;if(location.hash==='#run')timer=setTimeout(poll,1500)}else if(wasRun){wasRun=false;loadOverview();loadScan(true);if(location.hash==='#vulns')loadVulns();toast(j.rc===0?'Lauf beendet: erfolgreich':j.rc===130?'Lauf abgebrochen':'Lauf beendet: Fehler',j.rc!==0);if(location.hash==='#snaps')loadSnaps()}}
 $$('#s-run button[data-a]').forEach(b=>b.onclick=async()=>{const a=b.dataset.a,check=$('#chk').checked;
  const body={action:a,check,week:$('#wk').value,server:$('#srv').value};
  const txt={auto:'die aktuelle Update-Welle',week:(body.week.startsWith('web')?'Webserver Abschnitt '+body.week.slice(-1):'Welle '+body.week),manual:body.server||'alle „nur manuell“-Server',report:'den Report',discover:'die Server-Erkennung',cleanup:'das Aufräumen der Snapshots'}[a];
@@ -783,6 +784,22 @@ api('api/whoami').then(w=>{if(w.role==='viewer'){document.body.classList.add('ro
 
 /* ---------- Schwachstellen ---------- */
 let VU=null;const VOPEN=new Set();
+/* laufender Greenbone-Scan (auch direkt in Greenbone gestartet): Anzeige oben, Startknopf gesperrt */
+let SCAN=null,scanTimer=0,scanSeq=0;
+const scanOn=()=>!!(SCAN&&SCAN.running.length&&!SCAN.error);
+function scanButtons(){const g=$('#vuGb'),r=$('#vuRun'),on=scanOn();
+ g.disabled=on||!!JRUN;g.textContent=on?`Scan läuft … ${SCAN.running[0].progress} %`:'Greenbone-Scan starten';
+ g.title=on?'In Greenbone läuft bereits ein Scan. Ein neuer ist erst danach möglich.':JRUN?'Gerade läuft: '+JRUN:'';
+ const chk=JRUN.startsWith('Updates & Schwachstellen');r.disabled=!!JRUN;r.textContent=chk?'Prüfung läuft …':'Jetzt prüfen';r.title=JRUN&&!chk?'Gerade läuft: '+JRUN:''}
+function renderScan(){const l=SCAN?SCAN.running:[],b=$('#scanBanner');b.hidden=!l.length;scanButtons();if(!l.length)return;
+ const s=l[0],t=s.start?new Date(s.start):null;
+ $('#sbTitle').textContent='Greenbone-Scan: '+s.name;$('#sbPct').textContent=s.progress+' %';$('#sbBar').style.width=Math.max(3,s.progress)+'%';
+ $('#sbSub').textContent=s.status_text+(t&&!isNaN(t)?` · seit ${fdt(s.start)} (${mins(s.start)})`:'')+(l.length>1?` · weitere: ${l.slice(1).map(x=>`${x.name} (${x.progress} %)`).join(', ')}`:'')
+  +(SCAN.error?` · Greenbone gerade nicht erreichbar, Stand ${fdt(SCAN.checked)}`:'')}
+async function loadScan(refresh){const q=++scanSeq;clearTimeout(scanTimer);const was=scanOn();let d=null;
+ try{d=await api('api/greenbone-scan'+(refresh?'?refresh=1':''))}catch(e){}
+ if(q!==scanSeq)return;if(d){SCAN=d;renderScan();if(was&&!d.running.length)toast('Greenbone-Scan beendet. Alle Server werden jetzt neu geprüft.')}
+ scanTimer=setTimeout(function again(){document.hidden?scanTimer=setTimeout(again,5000):loadScan()},SCAN&&SCAN.running.length?20000:60000)}
 const LVL=['kritisch','hoch','mittel','niedrig'];
 function lvPill(l,n,sec){const t=l==='unbekannt'?(sec?'Sicherheit':'normal'):l;return `<span class="pill nodot lv-${l}">${n!=null?n+' ':''}${t}</span>`}
 function cveLinks(u){const k=new Set(u.kev||[]);return (u.cves||[]).map(c=>`<a href="https://nvd.nist.gov/vuln/detail/${c}" target="_blank" class="${k.has(c)?'kev':''}" title="${k.has(c)?'Aktiv ausgenutzt (CISA KEV)':''}">${c}${k.has(c)?' ⚠':''}</a>`).join(', ')+(u.cves_total?` … (${u.cves_total})`:'')}
@@ -817,7 +834,7 @@ function renderVulns(){const d=VU;if(!d||!d.generated){$('#vuTiles').innerHTML='
  const src=d.sources;$('#vuSrc').textContent=`Quellen: CISA KEV ${src.kev.count} Einträge (Stand ${src.kev.date||'?'}) · Microsoft ${src.msrc.length?src.msrc.join(', '):'–'} · OSV ${src.osv.ok?src.osv.queries+' Abfragen':'nicht erreichbar'}`+(d.notes&&d.notes.length?' · Hinweise: '+d.notes.join('; '):'')}
 $('#vuQ').oninput=()=>renderVulns();$('#vuCrit').onchange=()=>renderVulns();
 $('#vuRun').onclick=async()=>{try{await post('api/run',{action:'vulns'});toast('Prüfung gestartet – dauert je nach Serverzahl einige Minuten');lastLen=-1;setTimeout(poll,400)}catch(e){toast(e.message,1)}};
-$('#vuGb').onclick=async()=>{if(!await ask('Greenbone-Scan starten?','Der Scan läuft in Greenbone und kann Stunden dauern. Die Ergebnisse erscheinen bei der nächsten Prüfung.','Scan starten'))return;try{await post('api/run',{action:'gbscan'});toast('Greenbone-Scan wird gestartet');lastLen=-1;setTimeout(poll,400)}catch(e){toast(e.message,1)}};
+$('#vuGb').onclick=async()=>{if(!await ask('Greenbone-Scan starten?','Der Scan läuft in Greenbone und kann Stunden dauern. Danach werden Ergebnisse und ausstehende Updates aller Server automatisch neu eingelesen.','Scan starten'))return;try{await post('api/run',{action:'gbscan'});toast('Greenbone-Scan wird gestartet');lastLen=-1;$('#vuGb').disabled=true;setTimeout(poll,400);setTimeout(()=>loadScan(true),8000)}catch(e){toast(e.message,1);loadScan()}};
 function gbModeUi(){const m=$('#gbMode').value;for(const k of ['tls','ssh','socket'])$$('.gb-'+k).forEach(e=>e.hidden=k!==m)}
 $('#gbMode').onchange=gbModeUi;
 async function loadGb(){let d;try{d=await api('api/settings')}catch(e){return}const g=d.greenbone||{};
@@ -833,7 +850,7 @@ $('#gbPush').onclick=async()=>{try{await post('api/settings',gbBody());await pos
 function tab(){const t=(location.hash||'#overview').slice(1);const T=['overview','servers','vulns','plan','run','live','hist','stats','snaps','settings'];const ok=T.includes(t)?t:'overview';
  for(const x of T)$('#s-'+x).hidden=x!==ok;$$('nav a').forEach(a=>a.classList.toggle('on',a.dataset.t===ok));
  if(ok==='overview')loadOverview();if(ok==='servers'&&!rows.length)loadServers();if(ok==='run'&&!rows.length)loadServers();poll();if(ok==='hist')hist();if(ok==='plan')loadCal();if(ok==='snaps')loadSnaps();if(ok==='settings'){loadSettings();loadApprise();loadSelfUpd();loadGb()}if(ok==='stats')loadStats();if(ok==='vulns')loadVulns();if(ok==='live')lvFill().then(lvPoll)}
-window.onhashchange=tab;tab();poll();
+window.onhashchange=tab;tab();poll();loadScan();
 setInterval(()=>{if(!document.hidden)poll()},5000);
 setInterval(()=>{if(!document.hidden&&$('#s-overview').hidden===false)loadOverview()},60000);
 </script></body></html>

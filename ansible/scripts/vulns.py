@@ -17,6 +17,7 @@ Aufruf:
   vulns.py --offline       nur Zwischenspeicher verwenden, nichts herunterladen
   vulns.py --greenbone-push   Server-Liste als Ziel (+ Aufgabe) in Greenbone anlegen/aktualisieren
   vulns.py --greenbone-scan   zusätzlich den Scan in Greenbone starten
+  vulns.py --greenbone-status laufende Greenbone-Scans als JSON ausgeben (für das Panel)
   vulns.py --greenbone-test   nur die Verbindung zu Greenbone prüfen
 """
 import argparse
@@ -389,6 +390,37 @@ def greenbone_results(cfg):
         g.close()
 
 
+# Zustände, in denen Greenbone gerade mit einer Aufgabe beschäftigt ist
+SCAN_ACTIVE = {"Requested": "angefordert", "Queued": "in Warteschlange", "Running": "läuft",
+               "Processing": "Ergebnisse werden verarbeitet", "Stop Requested": "wird gestoppt"}
+
+
+def active_scans(tasks):
+    """Laufende Aufgaben aus einer get_tasks-Antwort – egal ob vom Panel oder direkt in Greenbone gestartet."""
+    out = []
+    for t in tasks.findall("task"):
+        st = (t.findtext("status") or "").strip()
+        if st not in SCAN_ACTIVE:
+            continue
+        try:
+            pct = min(max(int(float((t.findtext("progress") or "0").strip() or 0)), 0), 100)
+        except ValueError:
+            pct = 0
+        rep = "current_report/report/"
+        out.append({"id": t.get("id"), "name": t.findtext("name") or "", "status": st, "status_text": SCAN_ACTIVE[st],
+                    "progress": pct, "start": t.findtext(rep + "scan_start") or t.findtext(rep + "timestamp") or ""})
+    return out
+
+
+def greenbone_status(cfg):
+    g = Gmp(cfg)
+    try:
+        g.login()
+        return active_scans(g.cmd('<get_tasks filter="rows=-1"/>'))
+    finally:
+        g.close()
+
+
 def greenbone_push(cfg, ips, scan=False):
     """Ziel „Patch-Management (automatisch)“ mit allen Server-IPs anlegen/aktualisieren,
     dazu eine Aufgabe „Patch-Management Scan“ (Full and fast). Optional Scan starten."""
@@ -397,6 +429,11 @@ def greenbone_push(cfg, ips, scan=False):
     g = Gmp(cfg)
     try:
         g.login()
+        if scan:
+            busy = active_scans(g.cmd('<get_tasks filter="rows=-1"/>'))
+            if busy:
+                raise RuntimeError("Greenbone: Es läuft bereits ein Scan („" + busy[0]["name"]
+                                   + f"“, {busy[0]['progress']} %) – kein neuer Scan gestartet.")
         tid = None
         for t in g.cmd('<get_targets filter="rows=-1"/>').findall("target"):
             if t.findtext("name") == name_t:
@@ -426,7 +463,7 @@ def greenbone_push(cfg, ips, scan=False):
             log("Greenbone: Aufgabe angelegt")
         if scan:
             g.cmd(f'<start_task task_id="{kid}"/>')
-            log("Greenbone: Scan gestartet – Ergebnisse erscheinen nach dem Scan beim nächsten Abgleich")
+            log("Greenbone: Scan gestartet – nach dem Scan liest das Panel die Ergebnisse automatisch ein")
     finally:
         g.close()
 
@@ -619,6 +656,7 @@ def main():
     ap.add_argument("--max-lookups", type=int, default=3000, help="max. OSV-Detailabfragen pro Lauf")
     ap.add_argument("--greenbone-push", action="store_true")
     ap.add_argument("--greenbone-scan", action="store_true")
+    ap.add_argument("--greenbone-status", action="store_true")
     ap.add_argument("--greenbone-test", action="store_true")
     args = ap.parse_args()
     OFFLINE = args.offline
@@ -637,6 +675,9 @@ def run(args):
             print(f"Greenbone erreichbar, GMP {v}")
         finally:
             g.close()
+        return
+    if args.greenbone_status:
+        print(json.dumps(greenbone_status(load_settings()), ensure_ascii=False))
         return
     if args.greenbone_push or args.greenbone_scan:
         ips = []
