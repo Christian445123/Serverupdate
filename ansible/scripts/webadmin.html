@@ -47,7 +47,7 @@ main{padding:28px 34px 60px;max-width:1400px;width:100%}
 .tile::after{content:"";position:absolute;inset:auto 0 0 0;height:3px;background:var(--c,var(--line2))}
 .two{grid-template-columns:1.2fr 1fr}
 @media(max-width:1100px){.two{grid-template-columns:1fr}}
-@media(max-width:800px){.app{grid-template-columns:1fr}aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap}.side-foot{display:none}main{padding:20px}}
+@media(max-width:800px){.app{grid-template-columns:minmax(0,1fr)}aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap}.side-foot{display:none}main{padding:20px}nav{display:flex;flex-direction:row;overflow-x:auto;width:100%}nav a{white-space:nowrap}.ch{flex-wrap:wrap}}
 /* Elemente */
 .pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:550;white-space:nowrap}
 .pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
@@ -153,6 +153,14 @@ input[type=password],input[type=number]{font:inherit;background:var(--bg);color:
 .hint{font-size:12px;color:var(--dim);grid-column:2}
 #rbStop{margin-left:6px}
 textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:var(--txt);border:1px solid var(--line2);border-radius:9px;padding:8px 10px;outline:none;width:100%;max-width:520px;min-height:84px;resize:vertical}
+/* Schwachstellen: Erklärung, Verlauf, Zustand */
+.pts{grid-column:2/4;margin:2px 0 6px;font-size:13px;line-height:1.5}.pts ul{margin:0;padding-left:18px}.pts li{margin:2px 0}.pts .fx{color:var(--mut);margin-top:3px}
+.vhbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#vhChart{position:relative}#vhChart svg{display:block;width:100%;height:220px}#vhChart svg:focus-visible{outline:2px solid var(--acc);outline-offset:3px;border-radius:6px}
+#vhChart text{fill:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}#vhChart .end{fill:var(--txt);font-weight:600}
+.ln{width:14px!important;height:2px!important;border-radius:2px!important}
+.meter{height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;min-width:110px;max-width:220px;margin-top:4px}.meter i{display:block;height:100%;background:var(--c,var(--info));border-radius:99px}
+details.tbl summary{cursor:pointer;color:var(--mut);font-size:12.5px}
 /* Statistik */
 .chart{display:flex;align-items:flex-end;gap:10px;height:200px;padding:8px 4px 0;border-bottom:1px solid #474747;position:relative}
 .chart .col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
@@ -166,7 +174,8 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut)}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .tip{position:fixed;z-index:60;pointer-events:none;background:var(--card2);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font-size:12.5px;box-shadow:var(--shadow);white-space:nowrap}
 .tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
-.ro [data-upd],.ro .dots,.ro #save,.ro #discard,.ro #rbStop,.ro nav a[data-t=settings],.ro nav a[data-t=run],.ro #snRead,.ro #snClean,.ro #vuRun,.ro #vuGb,.ro [data-rb],.ro #rf{display:none!important}
+.ro [data-upd],.ro .dots,.ro #save,.ro #discard,.ro #rbStop,.ro nav a[data-t=settings],.ro nav a[data-t=run],.ro #snRead,.ro #snClean,.ro #vuRun,.ro #vuGb,.ro [data-patch],.ro [data-rb],.ro #rf{display:none!important}
+@media(max-width:800px){.form{grid-template-columns:minmax(0,1fr)}.form>*{min-width:0}.seg{max-width:100%;overflow-x:auto}}
 </style></head><body>
 <div class="app">
 <aside>
@@ -207,6 +216,10 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
   <div class="card"><div class="ch"><h2>Letzte Läufe</h2><a href="#hist">Alle anzeigen</a></div><div class="list" id="lastList"></div></div>
  </div>
  <div class="card" style="margin-top:16px"><div class="ch"><h2>Braucht Aufmerksamkeit</h2></div><div class="list" id="attn"></div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Server-Zustand</h2><span class="dim" style="font-size:12px" id="heAt"></span></div>
+  <div style="overflow:auto"><table><thead><tr><th>Server</th><th>Vollste Platte</th><th>RAM</th><th>Läuft seit</th><th>Neustart</th></tr></thead><tbody id="heb"></tbody></table></div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Website-Zertifikate</h2><span class="dim" style="font-size:12px" id="ceAt"></span></div>
+  <div style="overflow:auto"><table><thead><tr><th>Domain</th><th>Gültig bis</th><th>Noch</th><th>Aussteller</th></tr></thead><tbody id="ceb"></tbody></table></div></div>
 </section>
 
 <!-- Server & Plan -->
@@ -293,13 +306,17 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
 </section>
 <!-- Schwachstellen -->
 <section id="s-vulns" hidden>
- <div class="head"><div><h1>Updates &amp; Schwachstellen</h1><p>Welche Updates auf jedem Server ausstehen, welche davon kritisch sind und was Greenbone gefunden hat. Täglich 06:15 automatisch.</p></div>
+ <div class="head"><div><h1>Updates &amp; Schwachstellen</h1><p>Welche Updates auf jedem Server ausstehen, welche davon kritisch sind und was Greenbone gefunden hat. Automatisch um 06:15, 12:15 und 18:15 Uhr.</p></div>
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mut" id="vuInfo"></span>
    <label class="mut" style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="vuCrit"> nur kritisch/hoch</label>
-   <input type="text" id="vuQ" placeholder="Server, Paket oder CVE …" style="width:200px">
+   <input type="text" id="vuQ" placeholder="Server oder Paket …" style="width:200px">
    <button class="ghost" id="vuGb" hidden>Greenbone-Scan starten</button><button id="vuRun">Jetzt prüfen</button></div></div>
  <div class="grid tiles" id="vuTiles"></div>
- <div class="card" style="margin-top:16px"><div style="overflow:auto"><table><thead><tr><th>Server</th><th>Ausstehend</th><th>Sicherheit</th><th>Einstufung</th><th>Aktiv ausgenutzt</th><th>Greenbone</th><th>Neustart</th><th>Stand</th></tr></thead><tbody id="vub"></tbody></table></div></div>
+ <div class="card" style="margin-top:16px"><div class="ch vhbar"><h2>Verlauf</h2><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div class="legend" id="vhLegend"></div>
+   <div class="seg" id="vhSrc"><button data-s="upd" class="on">Offene Updates</button><button data-s="gb">Greenbone</button></div>
+   <div class="seg" id="vhSeg"><button data-d="30">30 Tage</button><button data-d="90" class="on">90 Tage</button><button data-d="365">1 Jahr</button></div></div></div>
+  <div class="cb"><div id="vhChart"></div><details class="tbl" id="vhTbl" style="margin-top:10px"><summary>Als Tabelle</summary><div style="max-height:260px;overflow:auto"><table><thead><tr><th>Tag</th><th>Kritisch</th><th>Hoch</th><th>Nicht erreichbar</th></tr></thead><tbody id="vhb"></tbody></table></div></details></div></div>
+ <div class="card" style="margin-top:16px"><div style="overflow:auto"><table><thead><tr><th>Server</th><th>Ausstehend</th><th>Sicherheit</th><th>Einstufung</th><th>Aktiv ausgenutzt</th><th>Greenbone</th><th>Neustart</th><th>Stand</th><th></th></tr></thead><tbody id="vub"></tbody></table></div></div>
  <p class="dim" style="font-size:12px;margin-top:12px" id="vuSrc"></p>
  <p class="dim" style="font-size:12px">Einstufung: <b>kritisch</b> = CVSS ≥ 9, Microsoft „Critical“ oder aktiv ausgenutzt (CISA-KEV / Microsoft „Exploited“), <b>hoch</b> = CVSS ≥ 7 bzw. „Important“. Quellen: OSV.dev (Debian/Ubuntu), dnf updateinfo (RHEL-Familie), Microsoft Security Update Guide, CISA KEV, Greenbone.</p>
 </section>
@@ -343,10 +360,28 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
   <div class="hint">Mail kommt bei Fehlern, Abbrüchen, hängenden Updates, abgestürzten Diensten und fail2ban-Sperren (versendet über den Apprise-Container, das Passwort liegt nur dort).</div>
   <span></span><div style="display:flex;gap:8px"><button id="emSave">E-Mail speichern</button><button class="ghost" id="emTest">Test-Mail senden</button><button class="ghost" id="emDel" hidden>E-Mail entfernen</button></div>
  </div></div>
- <div class="card" style="margin-top:16px" id="apCard"><div class="ch"><h2>Apprise-Ziele</h2><span id="apState"></span></div><div class="cb form">
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Push aufs iPhone (Bark)</h2><span id="puState"></span></div><div class="cb form">
+  <label for="puKey">Geräteschlüssel</label><input type="text" id="puKey" placeholder="Schlüssel oder ganze Adresse aus der App" autocomplete="off">
+  <label for="puSrv">Server</label><input type="text" id="puSrv" placeholder="https://api.day.app" autocomplete="off">
+  <div class="hint">App <b>Bark</b> aus dem App Store öffnen und die angezeigte Adresse <code>https://api.day.app/SCHLÜSSEL/…</code> hier einfügen. Meldungen kommen leise an, also ohne Ton, auch unterwegs. Server leer lassen, wenn du keinen eigenen betreibst.</div>
+  <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="puSave">Push speichern</button><button class="ghost" id="puTest">Test-Push senden</button><button class="ghost" id="puDel" hidden>Push entfernen</button></div>
+</div></div>
+<div class="card" style="margin-top:16px"><div class="ch"><h2>Warnungen und Monatsbericht</h2></div><div class="cb form">
+  <label for="waOn">Neue kritische Lücken</label><select id="waOn"><option value="kritisch">alle kritischen und aktiv ausgenutzten sofort melden</option><option value="kev">nur aktiv ausgenutzte sofort melden</option><option value="off">nicht melden</option></select>
+  <div class="hint">Kommt als leiser Push und per E-Mail, je nachdem was oben eingerichtet ist. Jede Lücke wird einmal gemeldet.</div>
+  <label for="waDisk">Speicherplatz ab (%)</label><input type="number" id="waDisk" min="0" max="99" style="width:110px">
+  <label for="waCert">Zertifikat, Tage vorher</label><input type="number" id="waCert" min="0" max="60" style="width:110px">
+  <div class="hint">0 = keine Warnung. Zertifikate werden zusätzlich 3 Tage vorher und beim Ablauf gemeldet.</div>
+  <label for="waHosts">Weitere Domains</label><textarea id="waHosts" placeholder="www.example.org&#10;cloud.example.org:8443"></textarea>
+  <div class="hint">Eine pro Zeile. Die Websites aus „Live vom Server“ sind automatisch dabei.</div>
+  <label for="waRep">Monatsbericht</label><select id="waRep"><option value="email">am 1. um 08:00 per E-Mail</option><option value="push">am 1. um 08:00 an Push und andere Ziele</option><option value="all">am 1. um 08:00 an alle Ziele</option><option value="off">aus</option></select>
+  <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="waSave">Speichern</button></div>
+  <label for="waMon">Bericht jetzt</label><div style="display:flex;gap:8px;flex-wrap:wrap"><select id="waMon" style="width:200px"></select><button class="ghost" id="waView">Ansehen</button><button class="ghost" id="waSend">Senden</button></div>
+</div></div>
+<div class="card" style="margin-top:16px" id="apCard"><div class="ch"><h2>Apprise-Ziele</h2><span id="apState"></span></div><div class="cb form">
   <label>Aktuell</label><div id="apList" class="mut">–</div>
   <label for="apUrls">Neue Ziele</label><textarea id="apUrls" placeholder="discord://WEBHOOK_ID/WEBHOOK_TOKEN&#10;tgram://BOT_TOKEN/CHAT_ID&#10;mailtos://user:passwort@gmail.com"></textarea>
-  <div class="hint">Eine Adresse pro Zeile. Speichern <b>ersetzt</b> alle bisherigen Ziele. Discord-Webhook <code>https://discord.com/api/webhooks/123/abc</code> wird zu <code>discord://123/abc</code>. Alle Dienste: <a href="https://appriseit.com/services/" target="_blank">appriseit.com/services ↗</a>. Hierhin gehen Patch-Fehler, Abbrüche, abgestürzte Dienste und fail2ban-Sperren.</div>
+  <div class="hint">Eine Adresse pro Zeile. Speichern <b>ersetzt</b> alle bisherigen Ziele außer E-Mail und Push. Discord-Webhook <code>https://discord.com/api/webhooks/123/abc</code> wird zu <code>discord://123/abc</code>. Alle Dienste: <a href="https://appriseit.com/services/" target="_blank">appriseit.com/services ↗</a>. Hierhin gehen Patch-Fehler, Abbrüche, abgestürzte Dienste und fail2ban-Sperren.</div>
   <span></span><div style="display:flex;gap:8px"><button id="apSave">Ziele speichern</button><button class="ghost" id="apTest">Testnachricht senden</button></div>
  </div></div>
  <div class="card" style="margin-top:16px"><div class="ch"><h2>Snapshots</h2></div><div class="cb form">
@@ -416,10 +451,11 @@ function pillResult(l){if(!l)return'<span class="pill p-mut">noch nie</span>';
 $('#stLink').href=`http://${location.hostname}:8088/status.json`;
 
 /* ---------- Übersicht ---------- */
-let OV=null;
+let OV=null,HE=null;
 async function loadOverview(force){
  if(!OV)$('#tiles').innerHTML=Array(6).fill('<div class="card tile"><div class="skel" style="width:60%"></div><div class="skel" style="width:40%;height:28px;margin-top:10px"></div></div>').join('');
  try{OV=await api('api/overview'+(force?'?refresh=1':''))}catch(e){$('#tiles').innerHTML=`<div class="card tile" style="grid-column:1/-1;color:var(--err)">Fehler: ${esc(e.message)}</div>`;return}
+ try{HE=await api('api/health')}catch(e){}
  const s=OV.summary||{};
  const T=[['Server',s.servers,'gesamt','var(--info)'],['Erfolgreich',s.ok,'letzter Lauf OK','var(--ok)'],['Fehler',s.error,'letzter Lauf fehlgeschlagen',s.error?'var(--err)':null],
   ['Neustart offen',s.reboot_pending,'nicht automatisch neu gestartet',s.reboot_pending?'var(--warn)':null],['Noch nie gepatcht',s.never_patched,'seit Einrichtung',null],['SSH-Key fehlt',s.key_missing,'werden übersprungen',s.key_missing?'var(--err)':null]];
@@ -432,7 +468,7 @@ async function loadOverview(force){
  const runs=(OV.last_runs||[]).slice(0,6);
  $('#lastList').innerHTML=runs.map(r=>`<div class="li"><span class="pill ${r.result==='ok'?'p-ok':r.result==='stopped'?'p-warn':'p-err'} nodot" style="width:62px;justify-content:center">${r.result==='ok'?'OK':r.result==='stopped'?'Stopp':'Fehler'}</span><div><div class="name">${esc(r.run)}${r.check?' <span class="badge">Test</span>':''}</div><div class="sub">Dauer ${dur(r.start,r.end)}</div></div><div class="when"><div>${fdt(r.start)}</div><div class="sub">${rel(r.start)}</div></div></div>`).join('')||'<div class="empty">Noch keine Läufe</div>';
  const at=(OV.servers||[]).filter(x=>(x.last&&x.last.status!=='ok')||(x.last&&x.last.reboot==='pending')||(!x.key_ok&&x.mode!=='never'));
- $('#attn').innerHTML=at.map(x=>`<div class="li"><div><div class="name">${esc(x.name)}</div><div class="sub">${esc(x.ip||'')}</div></div><div style="margin-left:auto;display:flex;gap:6px">${!x.key_ok&&x.mode!=='never'?'<span class="pill p-err">SSH-Key fehlt</span>':''}${x.last&&x.last.status!=='ok'?'<span class="pill p-err">letzter Lauf fehlgeschlagen</span>':''}${x.last&&x.last.reboot==='pending'?'<span class="pill p-warn">Neustart offen</span>':''}${x.last&&x.last.reboot==='pending'&&x.mode!=='4'?`<button class="ghost sm" data-reboot="${esc(x.name)}">Jetzt neu starten</button>`:''}${x.mode!=='4'?`<button class="dots" data-menu="${esc(x.name)}" title="Aktionen">⋯</button>`:''}</div></div>`).join('')||'<div class="empty">✓ Alles in Ordnung</div>';
+ $('#attn').innerHTML=at.map(x=>`<div class="li"><div><div class="name">${esc(x.name)}</div><div class="sub">${esc(x.ip||'')}</div></div><div style="margin-left:auto;display:flex;gap:6px">${!x.key_ok&&x.mode!=='never'?'<span class="pill p-err">SSH-Key fehlt</span>':''}${x.last&&x.last.status!=='ok'?'<span class="pill p-err">letzter Lauf fehlgeschlagen</span>':''}${x.last&&x.last.reboot==='pending'?'<span class="pill p-warn">Neustart offen</span>':''}${x.last&&x.last.reboot==='pending'&&x.mode!=='4'?`<button class="ghost sm" data-reboot="${esc(x.name)}">Jetzt neu starten</button>`:''}${x.mode!=='4'?`<button class="dots" data-menu="${esc(x.name)}" title="Aktionen">⋯</button>`:''}</div></div>`).join('')+healthAttn()||'<div class="empty">✓ Alles in Ordnung</div>';renderHealth();
  bindMenus('#attn');$$('#attn [data-reboot]').forEach(b=>b.onclick=()=>srvAction('reboot',b.dataset.reboot));
  $('#navErr').hidden=!s.error;$('#navErr').textContent=s.error||'';
  $('#freezeBanner').hidden=!s.paused;$('#pause').checked=!!s.paused;
@@ -442,6 +478,21 @@ async function loadOverview(force){
 $('#pause').onchange=async e=>{const on=e.target.checked;
  if(on&&!await ask('Change-Freeze aktivieren?','Alle automatischen Update-Läufe werden übersprungen, bis du ihn wieder ausschaltest.','Aktivieren')){e.target.checked=false;return}
  try{await api('api/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on})});toast(on?'Change-Freeze aktiv':'Change-Freeze aufgehoben');loadOverview()}catch(x){toast(x.message,1);e.target.checked=!on}};
+
+const diskC=p=>p>=HE.disk_warn?'var(--err)':p>=HE.disk_warn-10?'var(--warn)':'var(--info)';
+const certC=c=>c.days<=3?'p-err':c.days<=HE.cert_warn?'p-warn':'p-ok';
+const certTxt=c=>c.days<0?'abgelaufen':c.days===0?'läuft heute ab':`${c.days} Tag${c.days===1?'':'e'}`;
+function healthAttn(){if(!HE)return'';const li=(n,sub,p)=>`<div class="li"><div><div class="name">${esc(n)}</div><div class="sub">${esc(sub)}</div></div><div style="margin-left:auto">${p}</div></div>`;
+ return HE.servers.flatMap(h=>((h.health||{}).disks||[]).filter(d=>d.pct>=HE.disk_warn).map(d=>li(h.name,`${d.mount} · noch ${String(d.free_gb).replace('.',',')} GB frei`,`<span class="pill p-err">Platte ${d.pct} % voll</span>`))).join('')
+  +HE.certs.filter(c=>c.days!=null&&c.days<=HE.cert_warn).map(c=>li(c.host,'Website-Zertifikat',`<span class="pill ${certC(c)}">${c.days<0?'abgelaufen':'läuft ab: '+certTxt(c)}</span>`)).join('')}
+function renderHealth(){if(!HE)return;const up=s=>s==null?'–':s<172800?Math.round(s/3600)+' Std.':Math.round(s/86400)+' Tage';
+ $('#heAt').textContent=HE.generated?'Stand '+fdt(HE.generated):'';
+ const L=HE.servers.filter(h=>h.health||h.error).sort((a,b)=>((((b.health||{}).disks||[])[0]||{}).pct||0)-((((a.health||{}).disks||[])[0]||{}).pct||0));
+ $('#heb').innerHTML=L.length?L.map(h=>{const x=h.health||{},d=(x.disks||[])[0];if(h.error)return `<tr><td class="name">${esc(h.name)}</td><td colspan="4"><span class="pill p-err">nicht erreichbar</span></td></tr>`;
+  return `<tr><td class="name">${esc(h.name)}</td><td>${d?`<span title="${esc(x.disks.map(k=>`${k.mount}: ${k.pct} %, ${String(k.free_gb).replace('.',',')} GB frei`).join('\n'))}">${d.pct} % <span class="dim">${esc(d.mount)} · ${String(d.free_gb).replace('.',',')} GB frei</span></span><div class="meter" style="--c:${diskC(d.pct)}"><i style="width:${d.pct}%"></i></div>`:'–'}</td>
+   <td>${x.mem_pct!=null?`${x.mem_pct} % <span class="dim">von ${(x.mem_total_mb/1024).toFixed(1).replace('.',',')} GB</span><div class="meter"><i style="width:${x.mem_pct}%"></i></div>`:'–'}</td><td>${up(x.uptime_s)}</td><td>${h.reboot_required?'<span class="pill p-warn nodot">offen</span>':'<span class="dim">–</span>'}</td></tr>`}).join(''):'<tr><td colspan="5" class="empty">Noch keine Daten. Kommt mit der nächsten Schwachstellen-Prüfung.</td></tr>';
+ $('#ceAt').textContent=HE.certs_at?'Stand '+fdt(HE.certs_at):'';
+ $('#ceb').innerHTML=HE.certs.length?HE.certs.map(c=>`<tr><td><div class="name">${esc(c.host)}${c.port!==443?':'+c.port:''}</div>${c.server?`<div class="sub">${esc(c.server)}</div>`:''}</td>${c.error?`<td colspan="3"><span class="pill p-err">nicht prüfbar</span> <span class="dim">${esc(c.error)}</span></td>`:`<td>${fdt(c.not_after)}</td><td><span class="pill ${certC(c)}">${certTxt(c)}</span></td><td>${esc(c.issuer||'–')}${c.invalid&&c.days>=0?` <span class="pill p-warn nodot" title="${esc(c.invalid)}">nicht vertrauenswürdig</span>`:''}</td>`}</tr>`).join(''):'<tr><td colspan="4" class="empty">Keine Website hinterlegt. Adresse unter „Live vom Server“ oder in Einstellungen → Warnungen eintragen.</td></tr>'}
 
 /* ---------- Server & Plan ---------- */
 let RULEW=[],rows=[],orig={},filt='all',loadingSrv=false,WEB={WEB_SCHEDULE:'own',WEB_WEEK:'2'};const key=r=>r.kind+':'+r.id;
@@ -589,10 +640,13 @@ function srvMenu(el,name){document.querySelector('.menu')?.remove();const i=srvI
  m.innerHTML=`<div class="mh">${esc(name)}</div>${i.mode==='never'?'':'<button data-x="server">Jetzt updaten</button><button data-x="test">Testlauf (nur anzeigen)</button>'}<button data-x="live">Live ansehen</button><button data-x="reboot">Neu starten</button>${i.pve?'<button data-x="snaps">Snapshots / Rollback …</button>':''}<button data-x="opts">Optionen (Paket-Sperren, Ausnahme-Tage) …</button>`;
  document.body.appendChild(m);const close=()=>{m.remove();document.removeEventListener('click',close)};setTimeout(()=>document.addEventListener('click',close));
  m.querySelectorAll('button').forEach(b=>b.onclick=()=>{close();const x=b.dataset.x;if(x==='snaps'){location.hash='#snaps';snFilter=name;return}if(x==='opts'){optDialog(name);return}if(x==='live'){$('#lvFollow').checked=false;location.hash='#live';lvFill().then(()=>{$('#lvHost').value=name;lvPoll()});return}srvAction(x==='test'?'server':x,name,x==='test')})}
-async function srvAction(a,name,check){
+async function srvAction(a,name,check){let extra='';
+ if(a==='server'&&!check){const i=await api('api/patch-info?server='+encodeURIComponent(name)).catch(()=>({}));
+  if(i.snapshot===false)extra+=' Vorher wird KEIN Snapshot gemacht, weil der Server nicht auf deinem Proxmox läuft.';
+  for(const p of i.partners||[])extra+=` Achtung: ${p.name} darf nie gleichzeitig aktualisiert werden. `+(p.status==='error'?`Das letzte Update von ${p.name} ist FEHLGESCHLAGEN, bitte zuerst dort nachsehen.`:`Prüfe kurz, ob ${p.name} gerade normal läuft.`)}
  if(!check){const t={server:['Server jetzt updaten?',`${name} wird JETZT aktualisiert (mit Snapshot, falls Proxmox-Gast). Der Server kann dabei neu starten.`,'Jetzt updaten'],
   reboot:['Server neu starten?',`${name} wird sofort neu gestartet. Laufende Dienste sind kurz nicht erreichbar.`,'Neu starten']}[a];
-  if(!await ask(t[0],t[1],t[2],true))return}
+  if(!await ask(t[0],t[1]+extra,t[2],true))return}
  try{await post('api/run',{action:a,server:name,check:!!check});toast((a==='reboot'?'Neustart':'Update')+` von ${name} gestartet`+(check?' (Testlauf)':''));lastLen=-1;$('#lvFollow').checked=true;location.hash=check?'#run':'#live';if(!check)setTimeout(()=>lvFill().then(()=>{$('#lvHost').value=name;lvPoll()}),300);setTimeout(poll,400)}catch(e){toast(e.message,1)}}
 function stopDialog(){return new Promise(res=>{const m=document.createElement('div');m.className='modal';
  m.innerHTML=`<div class="card" style="width:min(520px,94vw)"><h3>Lauf abbrechen</h3>
@@ -634,7 +688,7 @@ $('#snClean').onclick=async()=>{if(!await ask('Alte Snapshots löschen?','Alle P
 /* ---------- Einstellungen ---------- */
 async function loadSettings(){let d;try{d=await api('api/settings')}catch(e){toast(e.message,1);return}
  $('#nUrl').value='';$('#nUrl').placeholder=d.notify_url_set?d.notify_url_masked+'  (gespeichert – nur zum Ändern neu eintragen)':'https://discord.com/api/webhooks/…';
- $('#nFmt').value=d.notify_format||'discord';APPURL=d.apprise_url;fmtHint();$('#nOn').value=d.notify_on||'error';$('#sRet').value=d.snapshot_retention_days||7;
+ $('#nFmt').value=d.notify_format||'discord';APPURL=d.apprise_url;fmtHint();$('#nOn').value=d.notify_on||'error';$('#sRet').value=d.snapshot_retention_days||7;const w=d.warnings||{};$('#waOn').value=w.alert_on||'kritisch';$('#waDisk').value=w.disk_warn_pct??90;$('#waCert').value=w.cert_warn_days??14;$('#waHosts').value=(w.cert_hosts||[]).join('\n');$('#waRep').value=w.report_monthly===false?'off':w.report_channel||'email';
  $('#nState').innerHTML=d.notify_url_set&&d.notify_on!=='never'?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#nState').dataset.set=d.notify_url_set?'1':''}
 let APPURL='';$('#nAppLink').href=`http://${location.hostname}:8000/cfg/patch`;
 function fmtHint(){const a=$('#nFmt').value==='apprise';$('#nApp').hidden=!a;if(a&&!$('#nUrl').value&&!$('#nState').dataset.set)$('#nUrl').value=APPURL;
@@ -644,6 +698,7 @@ async function loadApprise(){let d;try{d=await api('api/apprise')}catch(e){d={ok
  $('#apState').innerHTML=!d.ok?'<span class="pill p-err">nicht erreichbar</span>':d.targets.length?`<span class="pill p-ok">${d.targets.length} Ziel(e)</span>`:'<span class="pill p-warn">kein Ziel</span>';
  const em=d.email;$('#emState').innerHTML=em?`<span class="pill p-ok">aktiv · an ${esc(em.to)}</span>`:'<span class="pill p-mut">aus</span>';$('#emDel').hidden=!em;
 if(em&&!$('#emAcc').value){$('#emAcc').value=em.account;$('#emUser').value=em.user===em.account?'':em.user;$('#emTo').value=em.to;$('#emSmtp').value=em.smtp||'';$('#emPort').value=em.port||'';$('#emPw').placeholder='gespeichert – nur zum Ändern neu eingeben'}
+ const pu=d.push;$('#puState').innerHTML=pu?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#puDel').hidden=!pu;if(pu&&!$('#puKey').value){$('#puKey').value=pu.key;$('#puSrv').value=pu.server==='https://api.day.app'?'':pu.server}
  $('#apList').innerHTML=!d.ok?`<span style="color:var(--err)">${esc(d.error)}</span>`:d.targets.length?d.targets.map(t=>`<code>${esc(t)}</code>`).join(' '):'Noch kein Ziel – es kommen noch keine Meldungen an.'}
 $('#apUrls').oninput=()=>{$('#apUrls').value=$('#apUrls').value.replace(/https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/(\d+)\/([\w-]+)/g,'discord://$1/$2')};
 $('#apSave').onclick=async()=>{const v=$('#apUrls').value.trim();
@@ -663,6 +718,15 @@ $('#nSave').onclick=async()=>{const b={notify_format:$('#nFmt').value,notify_on:
 $('#nTest').onclick=async()=>{const b=$('#nTest');b.disabled=true;b.innerHTML='<span class="spin"></span> Sende …';
  try{await post('api/notify-test',{notify_webhook_url:$('#nUrl').value.trim(),notify_format:$('#nFmt').value});toast('Testnachricht gesendet – bitte im Kanal prüfen')}catch(e){toast('Fehlgeschlagen: '+e.message,1)}
  finally{b.disabled=false;b.textContent='Testnachricht senden'}};
+async function useApprise(){const s=await api('api/settings');if(s.notify_format!=='apprise'||!s.notify_url_set){await post('api/settings',{notify_format:'apprise',notify_webhook_url:s.apprise_url});loadSettings()}}
+$('#puSave').onclick=async()=>{const k=$('#puKey').value.trim();if(!k){toast('Geräteschlüssel aus der App Bark einfügen',1);return}
+ try{await post('api/push',{key:k,server:$('#puSrv').value.trim()});await useApprise();$('#puKey').value=$('#puSrv').value='';toast('Push gespeichert – jetzt „Test-Push senden“');loadApprise()}catch(e){toast(e.message,1)}};
+$('#puTest').onclick=async()=>{const b=$('#puTest');b.disabled=true;try{await post('api/push-test');toast('Test-Push gesendet')}catch(e){toast(e.message,1)}finally{b.disabled=false}};
+$('#puDel').onclick=async()=>{if(!await ask('Push entfernen?','Es kommen keine Push-Nachrichten mehr aufs iPhone. E-Mail bleibt.','Entfernen',true))return;try{await post('api/push',{key:''});$('#puKey').value=$('#puSrv').value='';toast('Push entfernt');loadApprise()}catch(e){toast(e.message,1)}};
+for(let i=1;i>=0;i--){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-i);$('#waMon').add(new Option(d.toLocaleDateString('de-AT',{month:'long',year:'numeric'})+(i?'':' (bis heute)'),ym(d)))}
+$('#waView').onclick=()=>window.open('api/report?month='+$('#waMon').value,'_blank');
+$('#waSend').onclick=async()=>{const b=$('#waSend');b.disabled=true;try{await post('api/report-send',{month:$('#waMon').value});toast('Bericht gesendet')}catch(e){toast(e.message,1)}finally{b.disabled=false}};
+$('#waSave').onclick=async()=>{const r=$('#waRep').value;try{await post('api/settings',{warnings:{alert_on:$('#waOn').value,disk_warn_pct:+$('#waDisk').value||0,cert_warn_days:+$('#waCert').value||0,cert_hosts:$('#waHosts').value,report_monthly:r!=='off',report_channel:r==='off'?'email':r}});toast('Gespeichert')}catch(e){toast(e.message,1)}};
 $('#sSave').onclick=async()=>{try{await post('api/settings',{snapshot_retention_days:+$('#sRet').value});toast('Gespeichert')}catch(e){toast(e.message,1)}};
 $('#pwSave').onclick=async()=>{try{await post('api/password',{new:$('#pw1').value,repeat:$('#pw2').value});$('#pw1').value=$('#pw2').value='';toast('Passwort geändert – beim nächsten Aufruf neu anmelden')}catch(e){toast(e.message,1)}};
 
@@ -802,9 +866,12 @@ async function loadScan(refresh){const q=++scanSeq;clearTimeout(scanTimer);const
  scanTimer=setTimeout(function again(){document.hidden?scanTimer=setTimeout(again,5000):loadScan()},SCAN&&SCAN.running.length?20000:60000)}
 const LVL=['kritisch','hoch','mittel','niedrig'];
 function lvPill(l,n,sec){const t=l==='unbekannt'?(sec?'Sicherheit':'normal'):l;return `<span class="pill nodot lv-${l}">${n!=null?n+' ':''}${t}</span>`}
-function cveLinks(u){const k=new Set(u.kev||[]);return (u.cves||[]).map(c=>`<a href="https://nvd.nist.gov/vuln/detail/${c}" target="_blank" class="${k.has(c)?'kev':''}" title="${k.has(c)?'Aktiv ausgenutzt (CISA KEV)':''}">${c}${k.has(c)?' ⚠':''}</a>`).join(', ')+(u.cves_total?` … (${u.cves_total})`:'')}
-async function loadVulns(){try{VU=await api('api/vulns')}catch(e){$('#vub').innerHTML=`<tr><td colspan="8" style="color:var(--err)">${esc(e.message)}</td></tr>`;return}renderVulns()}
-function renderVulns(){const d=VU;if(!d||!d.generated){$('#vuTiles').innerHTML='';$('#vub').innerHTML='<tr><td colspan="8"><div class="empty">Noch keine Prüfung. „Jetzt prüfen“ sammelt die ausstehenden Updates aller Server und lädt die aktuellen CVE-Listen.</div></td></tr>';$('#vuSrc').textContent='';return}
+function ptsHtml(u){const p=u.points||[],n=u.cves_total||(u.cves||[]).length;
+ if(!p.length)return n||u.security?`<div class="pts mut">${n?(n===1?'Eine Sicherheitslücke':n+' Sicherheitslücken')+', noch ohne nähere Angaben.':'Sicherheitsupdate, noch ohne nähere Angaben.'}</div>`:'';
+ const c=p.reduce((a,x)=>a+x.count,0);
+ return `<div class="pts"><ul>${p.map(x=>`<li>${esc(x.text)}${x.exploited?' <span class="pill p-err nodot">wird gerade ausgenutzt</span>':''}${x.areas.length?` <span class="dim">Betrifft: ${esc(x.areas.join(', '))}.</span>`:''}</li>`).join('')}</ul><div class="fx"><b>Lösung:</b> ${esc(u.fix||'Update installieren.')}${n>1?` <span class="dim">Schließt ${n} Lücken${n>c?', oben die schlimmsten':''}.</span>`:''}</div></div>`}
+async function loadVulns(){try{VU=await api('api/vulns')}catch(e){$('#vub').innerHTML=`<tr><td colspan="9" style="color:var(--err)">${esc(e.message)}</td></tr>`;return}renderVulns();loadVh()}
+function renderVulns(){const d=VU;if(!d||!d.generated){$('#vuTiles').innerHTML='';$('#vub').innerHTML='<tr><td colspan="9"><div class="empty">Noch keine Prüfung. „Jetzt prüfen“ sammelt die ausstehenden Updates aller Server und lädt die aktuellen CVE-Listen.</div></td></tr>';$('#vuSrc').textContent='';return}
  const s=d.summary,gbn=d.hosts.reduce((a,h)=>a+(h.greenbone?(h.greenbone.counts.kritisch+h.greenbone.counts.hoch):0),0);
  const crit=d.hosts.filter(h=>h.worst==='kritisch').length;
  $('#vuInfo').textContent='Stand '+new Date(d.generated).toLocaleString('de-AT',{dateStyle:'short',timeStyle:'short'});
@@ -824,14 +891,41 @@ function renderVulns(){const d=VU;if(!d||!d.generated){$('#vuTiles').innerHTML='
   html+=`<tr class="vu" data-h="${esc(h.name)}"><td><div class="name">${VOPEN.has(h.name)?'▾':'▸'} ${esc(h.name)}</div><div class="sub"><span class="badge">${h.os==='windows'?'Windows':h.proxmox?'Proxmox':'Linux'}</span> ${esc(h.pretty||h.ip||'')}</div></td>
    <td>${h.error?`<span class="pill p-err">${esc(h.error).slice(0,60)}</span>`:h.pending}</td><td>${h.error?'':h.security}</td><td>${ev}</td>
    <td>${(h.kev||[]).length?`<span class="pill p-err nodot">⚠ ${h.kev.length}</span>`:'<span class="dim">–</span>'}</td><td>${gb}</td>
-   <td>${h.reboot_required?'<span class="pill p-warn nodot">offen</span>':'<span class="dim">–</span>'}</td><td class="dim" style="font-size:12px">${h.time?new Date(h.time).toLocaleString('de-AT',{dateStyle:'short',timeStyle:'short'}):''}</td></tr>`;
+   <td>${h.reboot_required?'<span class="pill p-warn nodot">offen</span>':'<span class="dim">–</span>'}</td><td class="dim" style="font-size:12px">${h.time?new Date(h.time).toLocaleString('de-AT',{dateStyle:'short',timeStyle:'short'}):''}</td><td class="r" style="white-space:nowrap">${!h.error&&h.pending&&h.patch?h.patch.ok?`<button class="sm" data-patch="${esc(h.name)}" title="${h.patch.snapshot?'Macht vorher einen Snapshot':'Ohne Snapshot, kein Proxmox-Gast'}">Jetzt patchen</button>`:`<span class="dim" style="font-size:12px;white-space:normal">${esc(h.patch.why)}</span>`:''}</td></tr>`;
   if(VOPEN.has(h.name)){const show=ups.filter(u=>u.security||u.level!=='unbekannt').concat(ups.filter(u=>!(u.security||u.level!=='unbekannt')));
-   let det=show.length?`<div class="vul">${show.slice(0,150).map(u=>`${lvPill(u.level,null,u.security)}<div><b>${esc(u.name)}</b>${u.packages&&u.packages.length>1?` <span class="dim" title="${esc(u.packages.join(', '))}">(${u.packages.length} Pakete)</span>`:''} ${u.kb?esc(u.kb.join(', ')):`<span class="dim">${esc(u.current||'')} → ${esc(u.candidate||'')}</span>`}${u.exploited?' <span class="pill p-err nodot">aktiv ausgenutzt</span>':''}</div><div class="dim">${u.score!=null?'CVSS '+u.score.toFixed(1):''}</div>${(u.cves||[]).length?`<div class="cv">${cveLinks(u)}</div>`:''}`).join('')}</div>${show.length>150?`<p class="dim">… und ${show.length-150} weitere</p>`:''}`:'<span class="dim">Keine ausstehenden Updates.</span>';
-   if(g&&g.findings.length)det+=`<h3 style="margin:14px 0 6px;font-size:13px">Greenbone (${esc(g.task)}, ${esc((g.time||'').slice(0,10))})</h3><div class="vul">${g.findings.slice(0,60).map(f=>`${lvPill(f.level,null)}<div><b>${esc(f.name)}</b> <span class="dim">${esc(f.port)}</span>${(f.kev||[]).length?' <span class="pill p-err nodot">aktiv ausgenutzt</span>':''}</div><div class="dim">${f.severity.toFixed(1)}</div>${f.solution||f.cves.length?`<div class="cv">${esc(f.solution)}${f.cves.length?' · '+cveLinks({cves:f.cves,kev:f.kev}):''}</div>`:''}`).join('')}</div>`;
-   html+=`<tr class="vud"><td colspan="8">${det}</td></tr>`}}
- $('#vub').innerHTML=html||'<tr><td colspan="8"><div class="empty">Nichts gefunden.</div></td></tr>';
+   let det=show.length?`<div class="vul">${show.slice(0,150).map(u=>`${lvPill(u.level,null,u.security)}<div><b>${esc(u.name)}</b>${u.purpose?` <span class="mut">${esc(u.purpose)}</span>`:''}${u.packages&&u.packages.length>1?` <span class="dim" title="${esc(u.packages.join(', '))}">(${u.packages.length} Pakete)</span>`:''} ${u.kb?esc(u.kb.join(', ')):`<span class="dim">${esc(u.current||'')} → ${esc(u.candidate||'')}</span>`}${u.exploited?' <span class="pill p-err nodot">aktiv ausgenutzt</span>':''}</div><div class="dim">${u.score!=null?'CVSS '+u.score.toFixed(1):''}</div>${ptsHtml(u)}`).join('')}</div>${show.length>150?`<p class="dim">… und ${show.length-150} weitere</p>`:''}`:'<span class="dim">Keine ausstehenden Updates.</span>';
+   if(g&&g.findings.length)det+=`<h3 style="margin:14px 0 6px;font-size:13px">Greenbone (${esc(g.task)}, ${esc((g.time||'').slice(0,10))})</h3><div class="vul">${g.findings.slice(0,60).map(f=>`${lvPill(f.level,null)}<div><b title="${esc(f.name)}">${esc(f.de?f.de.title:f.name)}</b> <span class="dim">${esc(f.port)}</span>${(f.kev||[]).length?' <span class="pill p-err nodot">aktiv ausgenutzt</span>':''}</div><div class="dim">${f.severity.toFixed(1)}</div>${f.de?`<div class="pts">${esc(f.de.text)}<div class="fx"><b>Lösung:</b> ${esc(f.de.fix)}</div></div>`:''}`).join('')}</div>`;
+   html+=`<tr class="vud"><td colspan="9">${det}</td></tr>`}}
+ $('#vub').innerHTML=html||'<tr><td colspan="9"><div class="empty">Nichts gefunden.</div></td></tr>';
+ $$('#vub [data-patch]').forEach(b=>b.onclick=e=>{e.stopPropagation();srvAction('server',b.dataset.patch)});
  $$('#vub tr.vu').forEach(tr=>tr.onclick=()=>{const n=tr.dataset.h;VOPEN.has(n)?VOPEN.delete(n):VOPEN.add(n);renderVulns()});
  const src=d.sources;$('#vuSrc').textContent=`Quellen: CISA KEV ${src.kev.count} Einträge (Stand ${src.kev.date||'?'}) · Microsoft ${src.msrc.length?src.msrc.join(', '):'–'} · OSV ${src.osv.ok?src.osv.queries+' Abfragen':'nicht erreichbar'}`+(d.notes&&d.notes.length?' · Hinweise: '+d.notes.join('; '):'')}
+/* Verlauf der Schwachstellen */
+let VH=[],vhDays=90,vhSrc='upd';const VHC={kritisch:'#f43f5e',hoch:'#d28e05'};
+async function loadVh(){try{VH=await api('api/vulns-history?days='+vhDays)}catch(e){VH=[]}renderVh()}
+function renderVh(){const pre=vhSrc==='gb'?'gb_':'',D=VH.filter(e=>e[pre+'kritisch']!=null),box=$('#vhChart');
+ $('#vhLegend').innerHTML=Object.entries(VHC).map(([k,c])=>`<span><i class="ln" style="background:${c}"></i>${k}</span>`).join('');
+ $('#vhTbl').hidden=!D.length;$('#vhb').innerHTML=D.slice().reverse().map(e=>`<tr><td>${dmy(e.date)}</td><td>${e[pre+'kritisch']}</td><td>${e[pre+'hoch']}</td><td>${e.unreachable||'–'}</td></tr>`).join('');
+ if(D.length<2){box.innerHTML=`<div class="empty">${D.length?'Der erste Tag ist erfasst. Die Linie erscheint ab morgen.':vhSrc==='gb'?'Noch keine Greenbone-Ergebnisse erfasst.':'Noch keine Daten. Der Verlauf beginnt mit der nächsten Prüfung.'}</div>`;return}
+ const W=Math.max(320,box.clientWidth),H=220,L=36,R=92,T=12,B=26,t=e=>Date.parse(e.date),t0=t(D[0]),t1=t(D[D.length-1]);
+ const mx=Math.max(1,...D.flatMap(e=>[e[pre+'kritisch'],e[pre+'hoch']])),step=[1,2,5,10,20,25,50,100,200,250,500,1000].find(s=>mx/s<=4)||Math.ceil(mx/4),top=Math.ceil(mx/step)*step;
+ const x=e=>L+(t(e)-t0)/(t1-t0)*(W-L-R),y=v=>T+(1-v/top)*(H-T-B);let g='';
+ for(let v=0;v<=top;v+=step)g+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="${v?'#222b37':'#474747'}"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+ const n=Math.min(D.length,Math.max(2,Math.floor((W-L-R)/110)));for(let i=0;i<n;i++){const e=D[Math.round(i*(D.length-1)/(n-1))];g+=`<text x="${x(e)}" y="${H-6}" text-anchor="${i?i===n-1?'end':'middle':'start'}">${dmy(e.date).slice(0,6)}</text>`}
+ const last=D[D.length-1],ks=Object.keys(VHC);let ly=ks.map(k=>y(last[pre+k]));if(Math.abs(ly[0]-ly[1])<16){const m=Math.min(Math.max((ly[0]+ly[1])/2,T+8),H-B-8),s=ly[0]<=ly[1]?-8:8;ly=[m+s,m-s]}
+ ks.forEach((k,i)=>{g+=`<path d="${D.map((e,j)=>(j?'L':'M')+x(e).toFixed(1)+' '+y(e[pre+k]).toFixed(1)).join('')}" fill="none" stroke="${VHC[k]}" stroke-width="2" stroke-linejoin="round"/><circle cx="${x(last)}" cy="${y(last[pre+k])}" r="4" fill="${VHC[k]}" stroke="#141a22" stroke-width="2"/><text class="end" x="${W-R+12}" y="${ly[i]+4}">${last[pre+k]} ${k}</text>`});
+ box.innerHTML=`<svg viewBox="0 0 ${W} ${H}" tabindex="0" role="img" aria-label="Verlauf: kritisch ${D[0][pre+'kritisch']} bis ${last[pre+'kritisch']}, hoch ${D[0][pre+'hoch']} bis ${last[pre+'hoch']}. Pfeiltasten zeigen einzelne Tage.">${g}<line id="vhX" y1="${T}" y2="${H-B}" stroke="#8a96a6" hidden/></svg>`;
+ const sv=box.firstChild,hair=sv.querySelector('#vhX');let cur=D.length-1;
+ const show=(i,cx,cy)=>{cur=i;const e=D[i];hair.hidden=false;hair.removeAttribute('hidden');hair.setAttribute('x1',x(e));hair.setAttribute('x2',x(e));
+  tipEl.innerHTML=`<div class="dim">${dmy(e.date)}</div>`+ks.map(k=>`<div style="display:flex;gap:7px;align-items:center"><i style="width:12px;height:2px;background:${VHC[k]}"></i><b>${e[pre+k]}</b> ${k}</div>`).join('')+(e.unreachable?`<div class="dim">${e.unreachable} Server nicht erreichbar</div>`:'');
+  tipEl.hidden=false;tipEl.style.left=Math.min(cx+14,innerWidth-tipEl.offsetWidth-8)+'px';tipEl.style.top=cy+14+'px'};
+ const hide=()=>{tipEl.hidden=true;hair.setAttribute('hidden','')};
+ sv.onpointermove=ev=>{const r=sv.getBoundingClientRect(),px=(ev.clientX-r.left)*W/r.width;let b=0;D.forEach((e,i)=>{if(Math.abs(x(e)-px)<Math.abs(x(D[b])-px))b=i});show(b,ev.clientX,ev.clientY)};sv.onpointerleave=hide;sv.onblur=hide;
+ const kb=i=>{const r=sv.getBoundingClientRect();show(i,r.left+x(D[i])*r.width/W,r.top+T)};
+ sv.onkeydown=ev=>{const d={ArrowLeft:-1,ArrowRight:1}[ev.key];if(d){ev.preventDefault();kb(Math.min(D.length-1,Math.max(0,cur+d)))}}}
+$$('#vhSeg button').forEach(b=>b.onclick=()=>{$$('#vhSeg button').forEach(x=>x.classList.toggle('on',x===b));vhDays=+b.dataset.d;loadVh()});
+$$('#vhSrc button').forEach(b=>b.onclick=()=>{$$('#vhSrc button').forEach(x=>x.classList.toggle('on',x===b));vhSrc=b.dataset.s;renderVh()});
+let vhRz=0;window.addEventListener('resize',()=>{clearTimeout(vhRz);vhRz=setTimeout(()=>{if(location.hash==='#vulns'&&VH.length)renderVh()},150)});
 $('#vuQ').oninput=()=>renderVulns();$('#vuCrit').onchange=()=>renderVulns();
 $('#vuRun').onclick=async()=>{try{await post('api/run',{action:'vulns'});toast('Prüfung gestartet – dauert je nach Serverzahl einige Minuten');lastLen=-1;setTimeout(poll,400)}catch(e){toast(e.message,1)}};
 $('#vuGb').onclick=async()=>{if(!await ask('Greenbone-Scan starten?','Der Scan läuft in Greenbone und kann Stunden dauern. Danach werden Ergebnisse und ausstehende Updates aller Server automatisch neu eingelesen.','Scan starten'))return;try{await post('api/run',{action:'gbscan'});toast('Greenbone-Scan wird gestartet');lastLen=-1;$('#vuGb').disabled=true;setTimeout(poll,400);setTimeout(()=>loadScan(true),8000)}catch(e){toast(e.message,1);loadScan()}};

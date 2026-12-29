@@ -33,6 +33,7 @@
 #     run-patchweek.sh --stop        # laufenden Patch sanft abbrechen (nach dem aktuellen Server)
 #     run-patchweek.sh --kill        # laufenden Patch SOFORT abbrechen (auch mitten im Update)
 #     run-patchweek.sh --doctor      # Vorab-Prüfung: Dienste, Speicher, Server erreichbar?
+#     run-patchweek.sh --monthly     # Monatsbericht des Vormonats jetzt senden
 #     run-patchweek.sh --backup      # Einstellungen sichern (--backup --list | --restore DATEI)
 # =====================================================================
 set -euo pipefail
@@ -77,8 +78,9 @@ while [[ $# -gt 0 ]]; do
                  echo "Abbruch angefordert: der Lauf endet nach dem aktuellen Server."; else echo "Es läuft kein Patch."; fi; exit 0 ;;
     --discover) ACTION=discover; shift ;;
     --doctor)  exec bash "${ANSIBLE_DIR}/scripts/doctor.sh" ;;
+    --monthly) exec python3 -I "${ANSIBLE_DIR}/scripts/monthly.py" --send ;;
     --backup)  shift; exec bash "${ANSIBLE_DIR}/scripts/backup.sh" "$@" ;;
-    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
 done
@@ -175,6 +177,11 @@ record_run() {  # $1 = Lauf-Bezeichnung, $2 = Exit-Code (130 = abgebrochen)
   notify_run "$1" "$2" "$START"
 }
 
+vuln_followup() {  # Zertifikate prüfen, dann neue kritische Lücken/Warnungen melden (Fehler brechen nichts ab)
+  python3 -I "${ANSIBLE_DIR}/scripts/certs.py" || echo "WARNUNG: Zertifikats-Prüfung fehlgeschlagen."
+  python3 -I "${ANSIBLE_DIR}/scripts/alerts.py" || echo "WARNUNG: Sofort-Meldung konnte nicht gesendet werden – nächster Versuch bei der nächsten Prüfung."
+}
+
 if [[ $CLEANUP_ONLY -eq 1 ]]; then
   set_current "Snapshots aufräumen"
   RC=0; ansible-playbook playbooks/snapshot-cleanup.yml $CHECK || RC=$?
@@ -207,6 +214,7 @@ if [[ $ACTION == vulns ]]; then
   mkdir -p "${ANSIBLE_DIR}/status/pending"
   RC=0; ansible-playbook playbooks/pending.yml || RC=$?
   python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" || RC=$?
+  vuln_followup
   exit $RC
 fi
 if [[ $ACTION == gbpush || $ACTION == gbscan ]]; then
@@ -282,6 +290,13 @@ case "$WEEK" in
   5)      record_run "Puffer / Snapshots aufräumen" $WEEK_RC ;;
   *)      record_run "Woche ${WEEK}" $WEEK_RC ;;
 esac
+# Einzelner Server gepatcht -> seine Schwachstellen neu bewerten, damit die Liste im Panel stimmt
+if [[ "$WEEK" == server && -z "$CHECK" && $RC -eq 0 ]]; then
+  set_current "Updates & Schwachstellen prüfen (${LIMIT})"
+  mkdir -p "${ANSIBLE_DIR}/status/pending"
+  { ansible-playbook playbooks/pending.yml --limit "$LIMIT" && python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" && vuln_followup; } \
+    || echo "WARNUNG: Schwachstellen konnten nicht neu bewertet werden."
+fi
 WEB_RC=0
 for P in ${WEB_PARTS[@]+"${WEB_PARTS[@]}"}; do
   if stopped || [[ $RC -eq 130 ]]; then echo "Abgebrochen – Webserver Abschnitt ${P} wird nicht gestartet."; WEB_RC=130; break; fi

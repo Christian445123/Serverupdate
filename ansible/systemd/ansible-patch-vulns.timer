@@ -1,8 +1,8 @@
 [Unit]
-Description=Updates und Schwachstellen täglich um 06:15 prüfen
+Description=Updates und Schwachstellen dreimal täglich prüfen (06:15, 12:15, 18:15)
 
 [Timer]
-OnCalendar=*-*-* 06:15:00
+OnCalendar=*-*-* 06,12,18:15:00
 RandomizedDelaySec=10min
 Persistent=true
 

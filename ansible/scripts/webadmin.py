@@ -468,6 +468,7 @@ STOP_FILE = os.path.join(BASE, "STOP")
 SETTINGS_FILE = os.path.join(BASE, "settings.json")
 notifier = load("notify", "notify.py")
 livemod = load("live", "live.py")
+certmod = load("certs", "certs.py")
 
 
 def request_stop():
@@ -507,6 +508,8 @@ def settings_get():
             "notify_on": s.get("notify_on"), "snapshot_retention_days": int(s.get("snapshot_retention_days") or 7),
             "update_repo": s.get("update_repo") or "", "update_ref": s.get("update_ref") or "latest",
             "update_token_set": bool(s.get("update_token")),
+            "warnings": {k: s.get(k) for k in ("alert_on", "disk_warn_pct", "cert_warn_days", "cert_hosts",
+                                               "report_monthly", "report_channel")},
             "greenbone": {"enabled": bool(s.get("greenbone_enabled")), "mode": s.get("greenbone_mode") or "tls",
                           "host": s.get("greenbone_host") or "", "port": s.get("greenbone_port") or "",
                           "ssh": s.get("greenbone_ssh") or "", "ssh_cmd": s.get("greenbone_ssh_cmd") or "",
@@ -644,12 +647,108 @@ def refuse_if_scanning():
         raise RuntimeError(f"In Greenbone läuft bereits ein Scan („{s['name']}“, {s['progress']} %).")
 
 
-def vulns_get():
+def status_file(name):
     try:
-        with open(os.path.join(BASE, "status", "vulns.json")) as f:
-            return f.read()
+        with open(os.path.join(BASE, "status", name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def patch_info(st=None):
+    """Je Server: darf er einzeln gepatcht werden, gibt es vorher einen Snapshot, und welche Server
+    dürfen laut rules.json („separate“) nie gleichzeitig mit ihm aktualisiert werden?"""
+    srv = (st or read_status()).get("servers", [])
+    pins = setup.load_pins()
+    rules = pins.load()
+    out = {}
+    for s in srv:
+        n, ip = s.get("name"), s.get("ip")
+        why = ("Proxmox-Hosts laufen über Welle 4" if s.get("mode") == "4" else
+               "Die Ansible-VM läuft über Welle 1" if str(ip) in ("127.0.0.1", "localhost") else
+               "SSH-Key fehlt" if s.get("key_ok") is False else None)
+        partners = []
+        for grp in rules["separate"]:
+            if any(pins.matches(m, n, ip) for m in grp):
+                partners += [{"name": o["name"], "status": (o.get("last") or {}).get("status"), "time": (o.get("last") or {}).get("time")}
+                             for o in srv if o is not s and any(pins.matches(m, o.get("name"), o.get("ip")) for m in grp)]
+        out[n] = {"ok": why is None, "why": why, "snapshot": s.get("type") in ("qemu", "lxc"), "partners": partners}
+    return out
+
+
+def vulns_get():
+    d = status_file("vulns.json")
+    info = patch_info() if d else {}
+    for h in d.get("hosts", []):
+        h["patch"] = info.get(h.get("name")) or {"ok": False, "why": "nicht im Update-Plan (Modus „nie“?)"}
+    return d
+
+
+def vulns_history(days=90):
+    since = (datetime.date.today() - datetime.timedelta(days=max(1, min(int(days), 800)))).isoformat()
+    out = []
+    try:
+        with open(os.path.join(BASE, "status", "vulns-history.jsonl")) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                    if e["date"] >= since:
+                        out.append(e)
+                except (ValueError, KeyError, TypeError):
+                    pass
     except OSError:
-        return "{}"
+        pass
+    return out
+
+
+def health():
+    """Server-Zustand (aus der letzten Schwachstellen-Prüfung) und Zertifikate für die Übersicht."""
+    v, c, s = status_file("vulns.json"), status_file("certs.json"), notifier.load()
+    return {"generated": v.get("generated"), "disk_warn": int(s.get("disk_warn_pct") or 0) or 90,
+            "cert_warn": int(s.get("cert_warn_days") or 0) or 14, "certs": c.get("certs", []), "certs_at": c.get("generated"),
+            "servers": [{k: h.get(k) for k in ("name", "health", "reboot_required", "error", "time")} for h in v.get("hosts", [])]}
+
+
+CHANNELS = ("all", "push", "email")
+
+
+def warnings_save(s, w):
+    """Einstellungen → Warnungen und Monatsbericht."""
+    if w.get("alert_on") not in ("kritisch", "kev", "off"):
+        raise ValueError("Auswahl für Lücken ungültig")
+    if w.get("report_channel") not in CHANNELS:
+        raise ValueError("Meldeweg ungültig")
+    disk, cert = int(w.get("disk_warn_pct") or 0), int(w.get("cert_warn_days") or 0)
+    if disk and not 50 <= disk <= 99:
+        raise ValueError("Speicherplatz: 50 bis 99 Prozent (0 = aus)")
+    if not 0 <= cert <= 60:
+        raise ValueError("Zertifikate: 0 bis 60 Tage (0 = aus)")
+    hosts = [x for x in re.split(r"[\s,;]+", str(w.get("cert_hosts") or "")) if x]
+    if len(hosts) > 200:
+        raise ValueError("Höchstens 200 Domains")
+    for x in hosts:
+        certmod.parse_target(x)
+    s.update(alert_on=w["alert_on"], disk_warn_pct=disk, cert_warn_days=cert,
+             cert_hosts=hosts, report_monthly=bool(w.get("report_monthly")), report_channel=w["report_channel"])
+
+
+def cert_check():
+    """Zertifikate im Hintergrund neu prüfen (dauert wenige Sekunden)."""
+    subprocess.Popen([sys.executable, "-I", os.path.join(BASE, "scripts", "certs.py")], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def report_month(m):
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(m or "")):
+        raise ValueError("Monat ungültig")
+    return m
+
+
+def report_send(b):
+    r = subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "monthly.py"), "--send", "--month", report_month(b.get("month"))],
+                       capture_output=True, text=True, timeout=150)
+    if r.returncode:
+        raise RuntimeError((r.stderr.strip().splitlines() or ["Senden fehlgeschlagen"])[-1][:300])
 
 
 def settings_save(b):
@@ -685,6 +784,8 @@ def settings_save(b):
         s["update_ref"] = ref
     if b.get("update_token") is not None and b.get("update_token") != "":
         s["update_token"] = "" if b["update_token"] == "-" else str(b["update_token"]).strip()
+    if isinstance(b.get("warnings"), dict):
+        warnings_save(s, b["warnings"])
     if isinstance(b.get("greenbone"), dict):
         greenbone_save(s, b["greenbone"])
         GB.update(t=0.0, data=None)                    # neue Zugangsdaten -> neu abfragen
@@ -692,6 +793,8 @@ def settings_save(b):
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(s, f, indent=2, ensure_ascii=False)
     os.replace(tmp, SETTINGS_FILE)
+    if isinstance(b.get("warnings"), dict):
+        cert_check()
 
 
 def notify_test(b):
@@ -727,32 +830,34 @@ def _apprise(path, payload=None):
 
 def apprise_targets():
     urls = _apprise_urls()
-    mail = next((u for u in urls if u.startswith(("mailto://", "mailtos://"))), "")
-    pq = urllib.parse.parse_qs(urllib.parse.urlsplit(mail).query) if mail else {}
-    return {"targets": [("E-Mail an " + pq.get("to", ["?"])[0]) if u.startswith(("mailto://", "mailtos://"))
-                        else u.split("://")[0] + "://" + u.split("://", 1)[1][:6] + "…" for u in urls],
-            "ok": True, "email": {"account": re.sub(r"^.*<|>$", "", pq.get("from", [""])[0]), "user": pq.get("user", [""])[0], "to": pq.get("to", [""])[0],
-                                  "smtp": pq.get("smtp", [""])[0], "port": urllib.parse.urlsplit(mail).port or ""} if mail else None}
+    mail = next((m for m in map(mail_parse, urls) if m), None)
+    push = next((u for u in urls if u.startswith(PUSH)), "")
+    pu = urllib.parse.urlsplit(push)
+
+    def label(u):
+        if u.startswith(MAIL):
+            m = mail_parse(u)
+            return "E-Mail an " + m["to"] if m else "E-Mail"
+        return "Push (Bark)" if u.startswith(PUSH) else u.split("://")[0] + "://" + u.split("://", 1)[1][:6] + "…"
+    return {"targets": [label(u) for u in urls], "ok": True,
+            "push": {"server": ("https://" if pu.scheme == "barks" else "http://") + pu.netloc,
+                     "key": pu.path.strip("/").split("/")[0]} if push else None,
+            "email": {k: mail[k] for k in ("account", "user", "to", "smtp", "port")} if mail else None}
 
 
 def apprise_targets_save(b):
     urls = [u.strip() for u in re.split(r"[\s,]+", str(b.get("urls") or "")) if u.strip()]
-    try:   # E-Mail-Ziel (eigener Bereich im Panel) beim Speichern der übrigen Ziele behalten
-        urls += [u for u in _apprise_urls() if u.startswith(("mailto://", "mailtos://"))
-                 and not any(x.startswith(("mailto://", "mailtos://")) for x in urls)]
+    try:   # E-Mail und Push (eigene Bereiche im Panel) beim Speichern der übrigen Ziele behalten
+        old = _apprise_urls()
+        for kind in (("mailto://", "mailtos://"), PUSH):
+            if not any(x.startswith(kind) for x in urls):
+                urls += [u for u in old if u.startswith(kind)]
     except RuntimeError:
         pass
     for u in urls:
         if not re.fullmatch(r"[a-z][a-z0-9+]*://\S+", u):
             raise ValueError(f"Keine gültige Apprise-URL: {u[:40]}")
-    if not urls:
-        code, txt = _apprise(f"/del/{APPRISE_KEY}")
-        if code not in (200, 204, 404):
-            raise RuntimeError(f"Apprise: HTTP {code} {txt[:200]}")
-        return
-    code, txt = _apprise(f"/add/{APPRISE_KEY}", {"urls": " ".join(urls)})
-    if code != 200:
-        raise RuntimeError(f"Apprise hat die Ziele abgelehnt (HTTP {code}): {txt[:300]}")
+    _apprise_store(urls)
 
 
 def _apprise_urls():
@@ -764,12 +869,57 @@ def _apprise_urls():
     return [x.strip() for x in re.split(r"[\s,]+", txt) if "://" in x and not x.lstrip().startswith("#")]
 
 
+def _apprise_store(urls):
+    """Ziele wörtlich als Konfigurationstext ablegen. Über "urls" gespeichert schreibt Apprise die Adressen um
+    und kürzt dabei den SMTP-Benutzer „name@domain“ auf „name“, dann lehnt der Mailserver die Anmeldung ab."""
+    urls = [mail_url(m) if (m := mail_parse(u)) else u for u in urls]
+    if urls:
+        code, txt = _apprise(f"/add/{APPRISE_KEY}", {"config": "\n".join(urls), "format": "text"})
+    else:
+        code, txt = _apprise(f"/del/{APPRISE_KEY}")
+    if code not in (200, 204) and (urls or code != 404):
+        raise RuntimeError(f"Apprise hat die Ziele abgelehnt (HTTP {code}): {txt[:300]}")
+
+
+MAIL = ("mailto://", "mailtos://")
+
+
+def mail_parse(url):
+    """E-Mail-Ziel aus dem Panel in seine Felder zerlegen, auch in der von Apprise umgeschriebenen Form
+    (mailtos://name:pass@domain/empfänger?smtp=…&from=Patch-Management). Andere Ziele -> None."""
+    if not url.startswith(MAIL):
+        return None
+    u = urllib.parse.urlsplit(url)
+    q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+    if not q.get("from", "").startswith("Patch-Management"):
+        return None
+    un = urllib.parse.unquote
+    m = re.search(r"<([^>]+)>", q["from"])
+    if u.username is None:
+        user, pw, to = q.get("user", ""), q.get("pass", ""), q.get("to", "")
+        acc = m.group(1) if m else user
+    else:
+        user, pw = un(u.username), un(u.password or "")
+        acc = m.group(1) if m else f"{user}@{u.hostname}"
+        if user == acc.split("@")[0]:
+            user = acc                      # gekürzten Benutzer wiederherstellen
+        to = ",".join(un(x) for x in u.path.split("/") if x) or q.get("to", "")
+    return {"account": acc, "user": user, "password": pw, "to": to, "smtp": q.get("smtp", ""),
+            "port": str(u.port or ("465" if q.get("mode") == "ssl" else ""))}
+
+
+def mail_url(m):
+    q = urllib.parse.quote
+    return (f"mailtos://{m['account'].split('@', 1)[1]}" + (f":{m['port']}" if m["port"] else "") + "/?"
+            + f"user={q(m['user'], safe='')}&pass={q(m['password'], safe='')}&from={q('Patch-Management<' + m['account'] + '>', safe='')}"
+            + f"&to={q(m['to'], safe='@')}&smtp={m['smtp']}" + ("&mode=ssl" if m["port"] == "465" else ""))
+
+
 EMAIL_RE = r"[^@\s<>,;'\"]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 
 
 def email_save(b):
     """E-Mail-Ziel (mailtos://…) in Apprise anlegen/ersetzen; leeres Konto = E-Mail entfernen."""
-    q = urllib.parse.quote
     acc = str(b.get("account") or "").strip()
     others = [u for u in _apprise_urls() if not u.startswith(("mailto://", "mailtos://"))]
     if not acc:
@@ -786,8 +936,7 @@ def email_save(b):
                 raise ValueError(f"Ungültige Empfänger-Adresse: {t}")
         pw = str(b.get("password") or "")
         if not pw and b.get("keep_password"):
-            old = next((u for u in _apprise_urls() if u.startswith(("mailto://", "mailtos://"))), "")
-            pw = urllib.parse.parse_qs(urllib.parse.urlsplit(old).query).get("pass", [""])[0]
+            pw = next((m["password"] for m in map(mail_parse, _apprise_urls()) if m), "")
         if not pw:
             raise ValueError("SMTP-Passwort fehlt.")
         smtp = str(b.get("smtp") or "").strip()
@@ -796,18 +945,40 @@ def email_save(b):
         port = str(b.get("port") or "").strip()
         if port and not port.isdigit():
             raise ValueError("Port ungültig")
-        domain = acc.split("@", 1)[1]
-        url = (f"mailtos://{domain}" + (f":{port}" if port else "") + "/?"
-               + f"user={q(user, safe='')}&pass={q(pw, safe='')}&from={q('Patch-Management<' + acc + '>', safe='')}"
-               + f"&to={q(','.join(to), safe='@')}" + (f"&smtp={smtp}" if smtp else "")
-               + ("&mode=ssl" if port == "465" else ""))
-        urls = others + [url]
-    if urls:
-        code, txt = _apprise(f"/add/{APPRISE_KEY}", {"urls": " ".join(urls)})
-    else:
-        code, txt = _apprise(f"/del/{APPRISE_KEY}")
-    if code not in (200, 204):
-        raise RuntimeError(f"Apprise hat die E-Mail-Einstellung abgelehnt (HTTP {code}): {txt[:300]}")
+        urls = others + [mail_url({"account": acc, "user": user, "password": pw, "to": ",".join(to), "smtp": smtp, "port": port})]
+    _apprise_store(urls)
+
+
+PUSH = ("bark://", "barks://")
+# leise: Meldung erscheint auf dem Display, aber ohne Ton
+PUSH_ARGS = "?sound=silence&level=active&group=Patch-Management"
+
+
+def push_save(b):
+    """Push aufs iPhone über die App Bark: Ziel in Apprise anlegen/ersetzen; leerer Schlüssel = entfernen.
+    Als Schlüssel geht auch die ganze Adresse aus der App (https://api.day.app/SCHLÜSSEL/...)."""
+    key, server = str(b.get("key") or "").strip(), str(b.get("server") or "").strip() or "https://api.day.app"
+    m = re.match(r"(https?://[^/\s]+)/([^/\s?]+)", key)
+    if m:
+        server, key = m.groups()
+    urls = [u for u in _apprise_urls() if not u.startswith(PUSH)]
+    if key:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", key):
+            raise ValueError("Geräteschlüssel ungültig. In der App Bark steht er in der Adresse nach api.day.app/")
+        m = re.fullmatch(r"(https?)://([A-Za-z0-9.-]+(?::\d{1,5})?)/?", server)
+        if not m:
+            raise ValueError("Server im Format https://api.day.app")
+        urls.append(f"{'barks' if m.group(1) == 'https' else 'bark'}://{m.group(2)}/{key}/{PUSH_ARGS}")
+    _apprise_store(urls)
+
+
+def push_test(b):
+    urls = [u for u in _apprise_urls() if u.startswith(PUSH)]
+    if not urls:
+        raise RuntimeError("Erst den Bark-Schlüssel speichern.")
+    code, txt = _apprise("/notify/", {"urls": " ".join(urls), "title": "[Proxmox-Patch] Testnachricht", "body": "Push vom Patch-Panel funktioniert."})
+    if code != 200:
+        raise RuntimeError("Bark hat die Nachricht nicht angenommen. Schlüssel und Server prüfen.")
 
 
 def change_password(b):
@@ -1210,7 +1381,20 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/whoami":
                 return self.send(200, json.dumps({"role": self.role, "viewer_set": bool(viewer_password())}))
             if path == "/api/vulns":
-                return self.send(200, vulns_get())
+                return self.send(200, json.dumps(vulns_get(), ensure_ascii=False))
+            if path == "/api/vulns-history":
+                q = urllib.parse.parse_qs(url.query)
+                return self.send(200, json.dumps(vulns_history(q.get("days", ["90"])[0])))
+            if path == "/api/health":
+                return self.send(200, json.dumps(health(), ensure_ascii=False))
+            if path == "/api/patch-info":
+                q = urllib.parse.parse_qs(url.query)
+                return self.send(200, json.dumps(patch_info().get(q.get("server", [""])[0]) or {}, ensure_ascii=False))
+            if path == "/api/report":
+                q = urllib.parse.parse_qs(url.query)
+                r = subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "monthly.py"), "--html", "--month",
+                                    report_month(q.get("month", [""])[0])], capture_output=True, text=True, timeout=60, check=True)
+                return self.send(200, "<!DOCTYPE html><meta charset=utf-8><title>Monatsbericht</title>" + r.stdout, "text/html")
             if path == "/api/greenbone-scan":
                 return self.send(200, json.dumps(greenbone_scan(refresh), ensure_ascii=False))
             if path == "/api/stats":
@@ -1255,6 +1439,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
         posts = {"/api/stop": lambda b: request_stop(), "/api/kill": lambda b: kill_run(), "/api/settings": settings_save,
                  "/api/notify-test": notify_test, "/api/password": change_password, "/api/apprise": apprise_targets_save, "/api/email": email_save,
+                 "/api/push": push_save, "/api/push-test": push_test, "/api/report-send": report_send,
                  "/api/weburl": lambda b: livemod.save_url(b.get("host"), b.get("url")),
                  "/api/hostopts": hostopts_save, "/api/viewer": set_viewer}
         if self.path in posts:

@@ -10,6 +10,8 @@ Einstellungen kommen aus /opt/ansible-patch/settings.json (im Panel unter
     apprise_password     wird vom Installer gesetzt (Login admin an der Apprise-API)
     notify_on            error | always | never
     notify_title_prefix  z. B. "[Proxmox-Patch]"
+    alert_on, disk_warn_pct, cert_warn_days    Sofort-Meldungen (alerts.py)
+    report_monthly, report_channel                            Monatsbericht (monthly.py)
 
 Aufrufe:
     notify.py --run "Welle 3" --rc 0 --start 2026-12-15T22:00:00+01:00 --log /var/log/…   (Ende eines Laufs)
@@ -30,7 +32,9 @@ BASE = os.environ.get("ANSIBLE_DIR", "/opt/ansible-patch")
 SETTINGS = os.path.join(BASE, "settings.json")
 APPRISE_URL = "http://127.0.0.1:8000/notify/patch"
 DEFAULTS = {"notify_webhook_url": "", "notify_format": "discord", "notify_on": "error",
-            "notify_title_prefix": "[Proxmox-Patch]", "snapshot_retention_days": 7}
+            "notify_title_prefix": "[Proxmox-Patch]", "snapshot_retention_days": 7,
+            "alert_on": "kritisch", "disk_warn_pct": 90, "cert_warn_days": 14, "cert_hosts": [],
+            "report_monthly": True, "report_channel": "email"}
 
 
 def load():
@@ -43,7 +47,7 @@ def load():
     return s
 
 
-def send(subject, body, s=None):
+def send(subject, body, s=None, typ=None):
     s = s or load()
     url = (s.get("notify_webhook_url") or "").strip()
     if not url:
@@ -54,8 +58,8 @@ def send(subject, body, s=None):
     fmt = s.get("notify_format", "discord")
     headers = {"User-Agent": "proxmox-patch-notify"}
     if fmt == "apprise":         # Apprise-API: POST /notify/<KEY>
-        typ = "failure" if re.search(r"FEHLER|ABGEBROCHEN|ROLLBACK", subject) else "warning" if "hingen" in subject else (
-            "success" if subject.endswith(": OK") else "info")
+        typ = typ or ("failure" if re.search(r"FEHLER|ABGEBROCHEN|ROLLBACK", subject) else "warning" if "hingen" in subject
+                      else "success" if subject.endswith(": OK") else "info")
         data = json.dumps({"title": title, "body": body, "type": typ}).encode()
         headers["Content-Type"] = "application/json"
         if s.get("apprise_password"):
@@ -74,6 +78,53 @@ def send(subject, body, s=None):
     with urllib.request.urlopen(req, timeout=15) as r:
         if r.status >= 300:
             raise RuntimeError(f"Webhook antwortet mit HTTP {r.status}")
+
+
+def is_mail(url):
+    return url.startswith(("mailto://", "mailtos://"))
+
+
+def _apprise_post(path, payload, s):
+    tok = base64.b64encode(f"admin:{s.get('apprise_password') or ''}".encode()).decode()
+    req = urllib.request.Request(APPRISE_URL.split("/notify/")[0] + path, data=json.dumps(payload).encode(), method="POST",
+                                 headers={"User-Agent": "proxmox-patch-notify", "Content-Type": "application/json",
+                                          "Accept": "text/plain", "Authorization": "Basic " + tok})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return "" if r.status == 204 else r.read().decode(errors="replace")
+
+
+def send_to(channel, subject, body, html=None, s=None, typ="info"):
+    """Meldung nur per E-Mail ("email"), nur an die übrigen Ziele wie Push/Discord ("push") oder an alle ("all").
+    Gibt es für den gewählten Weg kein Ziel, geht sie an alle vorhandenen, damit nichts verloren geht.
+    Ohne Apprise gibt es nur ein Ziel: die Webhook-URL."""
+    s = s or load()
+    if not (s.get("notify_webhook_url") or "").strip():
+        raise RuntimeError("Benachrichtigung ist nicht eingerichtet (Einstellungen → Benachrichtigung).")
+    if s.get("notify_format") != "apprise":
+        return send(subject, body[:1800], s, typ)
+    txt = _apprise_post("/get/" + APPRISE_URL.rsplit("/", 1)[1], {}, s)
+    urls = [x.strip() for x in re.split(r"[\s,]+", txt) if "://" in x and not x.lstrip().startswith("#")]
+    if not urls:
+        raise RuntimeError("In Apprise ist noch kein Ziel eingetragen (E-Mail oder Push).")
+    picked = [u for u in urls if channel == "all" or is_mail(u) == (channel == "email")] or urls
+    title = f"{s.get('notify_title_prefix', '')} {subject}".strip()
+    errors, ok = [], 0
+    for mail in (True, False):
+        part = [u for u in picked if is_mail(u) == mail]
+        if not part:
+            continue
+        rich = mail and html
+        text = html if rich else body if mail or len(body) <= 1800 else body[:1780] + "\n… (gekürzt)"
+        try:
+            _apprise_post("/notify/", {"urls": " ".join(part), "title": title, "body": text, "type": typ,
+                                       "format": "html" if rich else "text"}, s)
+            ok += 1
+        except OSError as e:
+            errors.append(("E-Mail" if mail else "Push") + f": {e}")
+    if errors and not ok:
+        raise RuntimeError("; ".join(errors))
+    for e in errors:
+        print("Benachrichtigung teilweise fehlgeschlagen:", e, file=sys.stderr)
 
 
 def failed_hosts(log, start):

@@ -64,12 +64,31 @@
       failed_when: false
       ignore_errors: true
 
+    - name: Speicherplatz, RAM, Laufzeit
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          $os = Get-CimInstance Win32_OperatingSystem
+          $disks = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object Size | ForEach-Object {
+            @{ mount = $_.DeviceID; pct = [int](100 - 100 * $_.FreeSpace / $_.Size)
+               size_gb = [math]::Round($_.Size / 1GB, 1); free_gb = [math]::Round($_.FreeSpace / 1GB, 1) } } | Sort-Object { -$_.pct })
+          ConvertTo-Json -Compress -Depth 4 @{
+            uptime_s = [int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+            mem_total_mb = [int]($os.TotalVisibleMemorySize / 1024)
+            mem_pct = [int](100 - 100 * $os.FreePhysicalMemory / $os.TotalVisibleMemorySize)
+            disks = $disks }
+      register: _wh
+      check_mode: false
+      failed_when: false
+      ignore_errors: true
+
     - name: Ergebnis ablegen
       ansible.builtin.copy:
         dest: "{{ playbook_dir }}/../status/pending/{{ inventory_hostname }}.json"
         mode: "0644"
         content: >-
           {{ ({'manager': 'windows',
+               'health': (_wh.output | default(['{}'], true) | first | string | from_json),
                'updates': (_wu.updates | default({}) | dict2items | map(attribute='value') | list),
                'reboot_required': (_wr.output | default([false]) | first | default(false)) | bool}
               if (_wu.failed is not defined or not _wu.failed) and _wu.unreachable is not defined

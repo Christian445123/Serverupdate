@@ -1,0 +1,8 @@
+[Unit]
+OnFailure=ansible-patch-failure@%n.service
+Description=Proxmox Patch-Management: Monatsbericht senden
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/ansible-patch/scripts/monthly.py --scheduled

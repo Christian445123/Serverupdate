@@ -199,7 +199,7 @@ install -m 644 '${TARGET_DIR}'/systemd/ansible-patch*.service /etc/systemd/syste
 install -m 644 '${TARGET_DIR}'/systemd/ansible-patch*.timer   /etc/systemd/system/
 sed -i "s|/opt/ansible-patch|${TARGET_DIR}|g" /etc/systemd/system/ansible-patch*.service
 systemctl daemon-reload
-systemctl enable --now ansible-patch-status.timer ansible-patch-vulns.timer >/dev/null 2>&1 || true
+systemctl enable --now ansible-patch-status.timer ansible-patch-vulns.timer ansible-patch-monthly.timer >/dev/null 2>&1 || true
 systemctl enable ansible-patch-web.service >/dev/null 2>&1 && systemctl restart ansible-patch-web.service || true
 
 # ---- Web-Passwort + Status-API für Dashboards ----

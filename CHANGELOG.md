@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0 – 2026-12-29
+
+- **Schwachstellen in verständlichem Deutsch:** Statt CVE-Listen stehen je Server die schlimmsten Punkte da: was ein Angreifer damit machen könnte, welcher Bereich betroffen ist und was hilft. Gilt auch für Greenbone-Befunde. Die Texte entstehen in der VM (`erklaerung.py`), es wird nichts an einen Übersetzungsdienst geschickt
+- **Sofort-Warnung** bei neuen kritischen und aktiv ausgenutzten Lücken, per Push und E-Mail. Jede Lücke wird einmal gemeldet. Dazu Warnungen bei fast voller Platte und ablaufendem Zertifikat (`alerts.py`)
+- **Push aufs iPhone mit Bark:** Einstellungen → Push aufs iPhone, mit Test. Meldungen kommen ohne Ton
+- **„Jetzt patchen“** direkt im Reiter Schwachstellen, mit Snapshot vorher. Warnt, wenn kein Snapshot möglich ist oder ein Partner-Server (`separate`) gerade nicht in Ordnung ist. Danach wird dieser Server neu geprüft
+- **Verlauf** der offenen kritischen und hohen Lücken als Diagramm (30 Tage, 90 Tage, 1 Jahr)
+- **Übersicht:** Server-Zustand (Platte, RAM, Laufzeit, Neustart) und Ablauf der Website-Zertifikate
+- **Monatsbericht** per E-Mail am 1. um 08:00 (`patchweek --monthly`), im Panel auch als Vorschau
+- Prüfung der Schwachstellen jetzt dreimal täglich: 06:15, 12:15 und 18:15
+- Panel am Handy: Seiten laufen nicht mehr über den rechten Rand hinaus
+- Fix: Apprise kürzte beim Speichern den SMTP-Benutzer `name@domain` auf `name`, dadurch lehnten viele Mailserver die Anmeldung ab. Vorhandene Einträge werden beim nächsten Speichern von E-Mail, Push oder Apprise-Zielen repariert
+
 ## 1.5.0 – 2026-12-29
 
 - **Laufender Greenbone-Scan im Panel:** Aufgabe, Fortschritt und Startzeit stehen oben auf jeder Seite, auch bei Scans, die direkt in Greenbone gestartet wurden

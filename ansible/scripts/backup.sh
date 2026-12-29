@@ -11,7 +11,7 @@ KEEP=8
 FILES=("$A/settings.json" "$A/schedule.json" "$A/hostopts.json" "$A/servers.json" "$A/external.json" "$A/rules.json" "$A/discover.conf"
        "$A/inventory/hosts.yml" "$A/inventory/external.yml"
        "$A/inventory/group_vars/all.yml" "$A/inventory/group_vars/windows.yml"
-       "$A/status/history.jsonl" /opt/ansible-ui/.env /root/.ssh/id_ed25519 /root/.ssh/id_ed25519.pub)
+       "$A/status/history.jsonl" "$A/status/vulns-history.jsonl" "$A/status/weburls.json" /opt/ansible-ui/.env /root/.ssh/id_ed25519 /root/.ssh/id_ed25519.pub)
 
 case "${1:-}" in
   --list) ls -lh "$DIR"/backup_*.tar.gz 2>/dev/null || echo "Keine Sicherungen in $DIR"; exit 0 ;;

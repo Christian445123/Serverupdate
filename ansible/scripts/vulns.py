@@ -11,6 +11,7 @@ Quellen (werden heruntergeladen und zwischengespeichert in /var/lib/ansible-patc
   * Greenbone/OpenVAS  – Ergebnisse der letzten Scans je IP (GMP), optional
 
 Ergebnis: status/vulns.json (Panel-Reiter „Schwachstellen“, status.json für Dashboards)
+          status/vulns-history.jsonl (ein Eintrag je Tag für das Verlaufs-Diagramm)
 
 Aufruf:
   vulns.py                 bewerten (Standard)
@@ -23,6 +24,7 @@ Aufruf:
 import argparse
 import datetime
 import glob
+import importlib.util
 import json
 import math
 import os
@@ -41,6 +43,7 @@ BASE = os.environ.get("ANSIBLE_DIR", "/opt/ansible-patch")
 STATUS = os.path.join(BASE, "status")
 PENDING = os.path.join(STATUS, "pending")
 OUT = os.path.join(STATUS, "vulns.json")
+HISTORY = os.path.join(STATUS, "vulns-history.jsonl")
 SETTINGS = os.path.join(BASE, "settings.json")
 CACHE = os.environ.get("CVE_CACHE", "/var/lib/ansible-patch/cve")
 UA = "proxmox-patch-management/vulns (+https://github.com)"
@@ -49,6 +52,10 @@ KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulner
 MSRC_LIST = "https://api.msrc.microsoft.com/cvrf/v3.0/updates"
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 OSV_VULN = "https://api.osv.dev/v1/vulns/"
+
+_spec = importlib.util.spec_from_file_location("erklaerung", os.path.join(os.path.dirname(os.path.abspath(__file__)), "erklaerung.py"))
+de = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(de)
 
 LEVELS = ["kritisch", "hoch", "mittel", "niedrig", "unbekannt"]
 OFFLINE = False
@@ -191,7 +198,7 @@ def load_msrc(months=4):
         used.append(v["ID"])
         for vul in d.get("Vulnerability", []):
             cve = vul.get("CVE")
-            sev, exploited, score = "unbekannt", False, None
+            sev, exploited, score, vector = "unbekannt", False, None, ""
             for t in vul.get("Threats", []):
                 desc = (t.get("Description") or {}).get("Value") or ""
                 if t.get("Type") == 3:
@@ -201,12 +208,13 @@ def load_msrc(months=4):
             for s in vul.get("CVSSScoreSets", []):
                 if isinstance(s.get("BaseScore"), (int, float)):
                     score = max(score or 0, float(s["BaseScore"]))
+                    vector = vector or s.get("Vector") or ""
             title = (vul.get("Title") or {}).get("Value") or ""
             for r in vul.get("Remediations", []):
                 val = str((r.get("Description") or {}).get("Value") or "")
                 if r.get("Type") == 2 and re.fullmatch(r"\d{6,8}", val):
                     e = kb.setdefault(val, {})
-                    e[cve] = {"level": sev, "exploited": exploited, "score": score, "title": title}
+                    e[cve] = {"level": sev, "exploited": exploited, "score": score, "title": title, "vector": vector}
     return kb, used
 
 
@@ -270,6 +278,21 @@ def severity_of(rec):
     if score is not None:
         lvl = worst(lvl, level_from_score(score)) if lvl != "unbekannt" else level_from_score(score)
     return score, lvl
+
+
+def explain_item(rec, cves=(), kev=(), level="unbekannt"):
+    """OSV-Eintrag -> Eingabe für erklaerung.points()"""
+    vec, score = "", None
+    for s in (rec or {}).get("severity", []):
+        v = str(s.get("score", ""))
+        if s.get("type", "").startswith("CVSS_V3") and (sc := cvss3_score(v)) is not None and sc > (score or -1):
+            vec, score = v, sc
+        elif s.get("type") == "CVSS_V4" and not vec:
+            vec = v
+    # ohne CVSS-Wert entscheidet die Einstufung des Herstellers über die Reihenfolge
+    rank = score if score is not None else {"kritisch": 9, "hoch": 7, "mittel": 4, "niedrig": 1}.get(level, 0)
+    return {"vector": vec, "score": rank, "text": (rec or {}).get("details") or (rec or {}).get("summary") or "",
+            "kev": any(c in kev for c in cves)}
 
 
 # --------------------------------------------------------------------------
@@ -349,6 +372,16 @@ class Gmp:
             pass
 
 
+def nvt_info(nvt):
+    """(CVSS-Vektor, Zusammenfassung, Art der Lösung) aus einem Greenbone-Befund"""
+    if nvt is None:
+        return "", "", ""
+    tags = dict(t.split("=", 1) for t in (nvt.findtext("tags") or "").split("|") if "=" in t)
+    sol = nvt.find("solution")
+    return (nvt.findtext("severities/severity/value") or tags.get("cvss_base_vector") or "", tags.get("summary", ""),
+            (sol.get("type") if sol is not None else "") or tags.get("solution_type", ""))
+
+
 def greenbone_results(cfg):
     """Letzter Bericht jeder Aufgabe -> Befunde je IP (nur Schweregrad > 0, QoD >= 70)."""
     g = Gmp(cfg)
@@ -383,6 +416,7 @@ def greenbone_results(cfg):
                 hosts[ip]["findings"].append({
                     "name": res.findtext("name") or "", "severity": sev, "level": level_from_score(sev),
                     "port": res.findtext("port") or "", "cves": cves[:30],
+                    "de": de.greenbone(res.findtext("name") or "", *nvt_info(nvt)),
                     "solution": ((nvt.findtext("solution") if nvt is not None else "") or "")[:400],
                     "oid": nvt.get("oid") if nvt is not None else ""})
         return hosts
@@ -479,6 +513,32 @@ def load_settings():
         return {}
 
 
+def write_history(summary, hosts, gb_info, keep=800):
+    """Tageswerte für das Verlaufs-Diagramm; mehrere Prüfungen am selben Tag ersetzen sich."""
+    today = datetime.date.today().isoformat()
+    e = {"date": today, **{k: summary[k] for k in LEVELS + ["servers", "pending", "security", "kev", "unreachable"]}}
+    if gb_info.get("ok"):
+        for l in ("kritisch", "hoch"):
+            e["gb_" + l] = sum(((h.get("greenbone") or {}).get("counts") or {}).get(l, 0) for h in hosts)
+    rows = []
+    try:
+        with open(HISTORY) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    if r["date"] != today:
+                        rows.append(r)
+                except (ValueError, KeyError, TypeError):
+                    pass
+    except OSError:
+        pass
+    rows = (rows + [e])[-keep:]
+    with open(HISTORY + ".tmp", "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows)
+    os.chmod(HISTORY + ".tmp", 0o644)
+    os.replace(HISTORY + ".tmp", HISTORY)
+
+
 def evaluate(args):
     kev, kev_date = load_kev()
     log(f"CISA KEV: {len(kev)} aktiv ausgenutzte CVEs (Stand {kev_date})")
@@ -539,7 +599,7 @@ def evaluate(args):
     for p in pend:
         h = {"name": p.get("host"), "ip": p.get("ip"), "os": p.get("os"), "pretty": p.get("pretty") or "",
              "proxmox": bool(p.get("proxmox")), "time": p.get("time"), "reboot_required": p.get("reboot_required"),
-             "error": p.get("error"), "updates": []}
+             "error": p.get("error"), "health": p.get("health"), "updates": []}
         summary["servers"] += 1
         if p.get("error"):
             summary["unreachable"] += 1
@@ -550,11 +610,13 @@ def evaluate(args):
                 cur = pk.get("source_version") or pk.get("current")
                 a, b = qidx.get((eco, src, cur)), qidx.get((eco, src, pk.get("candidate")))
                 fixed = (ids[a] - ids[b]) if a is not None and b is not None else set()
-                cves, score, lvl = set(), None, "unbekannt"
-                for vid in fixed:
+                cves, score, lvl, items = set(), None, "unbekannt", []
+                for vid in sorted(fixed):
                     rec = detail(vid)
-                    cves |= cves_of(rec, vid)
+                    own = cves_of(rec, vid)
+                    cves |= own
                     s, l = severity_of(rec)
+                    items.append(explain_item(rec, own, kev, l))
                     if s is not None:
                         score = max(score or 0, s)
                     lvl = worst(lvl, l)
@@ -565,27 +627,33 @@ def evaluate(args):
                     continue
                 h["updates"].append({"name": src, "source": src, "packages": [pk["name"]], "current": pk.get("current"),
                                      "candidate": pk.get("candidate"), "security": bool(pk.get("security") or fixed),
-                                     "cves": sorted(cves), "score": score, "level": lvl})
+                                     "cves": sorted(cves), "score": score, "level": lvl, "points": de.points(items, src)})
         elif p.get("manager") == "dnf":
             adv = {}
             for a in p.get("advisories", []):
                 name = re.sub(r"-[^-]+-[^-]+$", "", a["package"])
-                e = adv.setdefault(name, {"cves": set(), "level": "unbekannt"})
+                e = adv.setdefault(name, {"cves": set(), "level": "unbekannt", "by": {}})
                 e["cves"].add(a["cve"])
+                e["by"][a["cve"]] = level_from_text(a["severity"])
                 e["level"] = worst(e["level"], level_from_text(a["severity"]))
             for pk in p.get("packages", []):
-                e = adv.get(pk["name"], {"cves": set(), "level": "unbekannt"})
+                e = adv.get(pk["name"], {"cves": set(), "level": "unbekannt", "by": {}})
+                top = sorted(e["by"].items(), key=lambda x: (x[0] not in kev, LEVELS.index(x[1]), x[0]))[:8]
+                items = [explain_item(detail(c), [c], kev, l) for c, l in top]
                 h["updates"].append({"name": pk["name"], "current": pk.get("current"), "candidate": pk.get("candidate"),
                                      "security": bool(pk.get("security")), "cves": sorted(e["cves"]),
-                                     "score": None, "level": e["level"]})
+                                     "score": None, "level": e["level"], "points": de.points(items, pk["name"])})
         elif p.get("manager") == "windows":
             for u in p.get("updates", []):
                 kbs = [str(k).upper().removeprefix("KB") for k in (u.get("kb") or [])]
                 cats = u.get("categories") or []
-                cves, score, lvl, exploited = set(), None, "unbekannt", False
+                cves, score, lvl, exploited, items = set(), None, "unbekannt", False, []
                 for k in kbs:
                     for cve, info in (msrc_kb.get(k) or {}).items():
                         cves.add(cve)
+                        area = re.split(r"\s+(?:Remote|Elevation|Information|Denial|Spoofing|Security Feature|Tampering)\b", info["title"])[0]
+                        items.append({"vector": info.get("vector"), "score": info["score"], "text": info["title"],
+                                      "kev": info["exploited"] or cve in kev, "area": area if area != info["title"] else ""})
                         lvl = worst(lvl, info["level"])
                         exploited = exploited or info["exploited"]
                         if info["score"] is not None:
@@ -597,13 +665,16 @@ def evaluate(args):
                     lvl = "niedrig"
                 h["updates"].append({"name": u.get("title") or "", "kb": ["KB" + k for k in kbs], "categories": cats,
                                      "security": sec or bool(cves), "cves": sorted(cves), "score": score,
-                                     "level": lvl, "exploited_ms": exploited})
+                                     "level": lvl, "exploited_ms": exploited, "points": de.points(items, "windows")})
         # KEV-Abgleich und Einstufung
         for u in h["updates"]:
             u["kev"] = sorted(c for c in u["cves"] if c in kev)
             if u["kev"] or u.get("exploited_ms"):
                 u["level"] = "kritisch"
                 u["exploited"] = True
+            u["purpose"] = de.purpose(u["name"]) if h["os"] != "windows" else ""
+            u["fix"] = ("Update installieren, danach meist Neustart nötig." if h["os"] == "windows"
+                        else de.fix_text(u["name"], u.get("candidate")))
             if len(u["cves"]) > 40:
                 u["cves_total"] = len(u["cves"])
                 u["cves"] = u["cves"][:40]
@@ -642,6 +713,8 @@ def evaluate(args):
         json.dump(data, f, indent=1, ensure_ascii=False)
     os.chmod(tmp, 0o644)
     os.replace(tmp, OUT)
+    if osv_ok and summary["servers"] > summary["unreachable"]:      # ohne CVE-Daten sähe es fälschlich besser aus
+        write_history(summary, hosts, gb_info)
     log(f"{summary['servers']} Server, {summary['pending']} Updates, davon {summary['security']} Sicherheit; "
         f"kritisch {summary['kritisch']}, hoch {summary['hoch']}, aktiv ausgenutzt (KEV) {summary['kev']}")
     for n in NOTES:

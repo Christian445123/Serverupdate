@@ -149,7 +149,7 @@ Danach das schuldige Paket mit `apt-mark hold` sperren und die Ursache klären.
 
 ## 11a. Updates und Schwachstellen
 
-Täglich 06:15 (und auf Knopfdruck) werden die ausstehenden Updates aller Server gesammelt, ohne etwas zu installieren. Danach werden sie bewertet:
+Um 06:15, 12:15 und 18:15 (und auf Knopfdruck) werden die ausstehenden Updates aller Server gesammelt, ohne etwas zu installieren. Danach werden sie bewertet:
 
 | Einstufung | Regel |
 |---|---|
@@ -158,7 +158,9 @@ Täglich 06:15 (und auf Knopfdruck) werden die ausstehenden Updates aller Server
 | mittel / niedrig | CVSS ≥ 4 bzw. darunter |
 | Sicherheit | Sicherheitsupdate ohne bekannte Einstufung |
 
-Greenbone-Befunde (letzter Bericht je Aufgabe, QoD ≥ 70) werden daneben angezeigt. Bei kritischen Funden ist der empfohlene Weg ein außerplanmäßiger Lauf für den betroffenen Server („Jetzt updaten“) statt auf die nächste Welle zu warten.
+Greenbone-Befunde (letzter Bericht je Aufgabe, QoD ≥ 70) werden daneben angezeigt. Bei kritischen Funden ist der empfohlene Weg ein außerplanmäßiger Lauf für den betroffenen Server („Jetzt patchen“ im Reiter Schwachstellen) statt auf die nächste Welle zu warten.
+
+Neue kritische oder aktiv ausgenutzte Lücken werden einmal gemeldet, als Push und immer auch per E-Mail, weil ein Push nur aus dem eigenen Netz unterwegs nicht ankommen kann. Nach einem Scan oder einer Prüfung wird nie automatisch installiert. Am 1. des Monats fasst ein Bericht Updates, Fehler und offene Lücken zusammen.
 
 ## 12. Sonderfälle
 

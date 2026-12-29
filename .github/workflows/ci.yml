@@ -17,6 +17,10 @@ jobs:
           for f in *.sh installer/*.sh ansible/scripts/*.sh ansible/docker/*.sh; do bash -n "$f"; done
       - name: Python kompilieren
         run: python -m py_compile ansible/scripts/*.py ansible/scripts/remote/*.py
+      - name: Tests
+        run: |
+          pip install pyyaml
+          python -m unittest discover tests
       - name: Ansible-Syntax
         run: |
           pip install "ansible-core>=2.18,<2.19"

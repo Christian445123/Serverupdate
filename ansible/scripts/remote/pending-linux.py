@@ -69,6 +69,37 @@ def dnf():
     return pkgs, adv
 
 
+# Dateisysteme ohne eigenen Plattenplatz (oder bewusst immer voll, wie squashfs)
+NO_DISK = {"tmpfs", "devtmpfs", "overlay", "squashfs", "efivarfs", "iso9660", "udf", "fuse", "fuse.lxcfs", "ramfs",
+           "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs"}
+
+
+def health():
+    """Speicherplatz, RAM und Laufzeit. Fehler hier dürfen die Update-Prüfung nicht stören."""
+    h = {"disks": []}
+    try:
+        h["uptime_s"] = int(float(open("/proc/uptime").read().split()[0]))
+        mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo") if len(l.split()) > 1}
+        if mem.get("MemTotal"):
+            h["mem_total_mb"] = mem["MemTotal"] // 1024
+            h["mem_pct"] = round(100 * (1 - mem.get("MemAvailable", mem.get("MemFree", 0)) / mem["MemTotal"]))
+        # nur lesbar eingehängte Medien sind immer voll und kein Problem
+        ro = {l.split()[1] for l in open("/proc/mounts") if "ro" in l.split()[3].split(",")}
+        seen = set()
+        for line in sh("df -PTk 2>/dev/null", timeout=20)[1].splitlines()[1:]:
+            p = line.split(None, 6)
+            if len(p) < 7 or p[1] in NO_DISK or not p[5].endswith("%") or p[0] in seen or p[6] in ro or int(p[2]) < 100 * 1024:
+                continue
+            seen.add(p[0])       # dasselbe Gerät mehrfach eingehängt (bind mounts)
+            h["disks"].append({"mount": p[6], "pct": int(p[5][:-1]), "size_gb": round(int(p[2]) / 1048576, 1),
+                               "free_gb": round(int(p[4]) / 1048576, 1)})
+        h["disks"].sort(key=lambda d: -d["pct"])
+        h["disks"] = h["disks"][:12]
+    except Exception:  # noqa: BLE001
+        pass
+    return h
+
+
 def main():
     osr = os_release()
     if shutil.which("apt-get"):
@@ -82,7 +113,7 @@ def main():
     reboot = os.path.exists("/var/run/reboot-required")
     print(json.dumps({"os_id": osr.get("ID", ""), "version_id": osr.get("VERSION_ID", ""),
                       "codename": osr.get("VERSION_CODENAME", ""), "pretty": osr.get("PRETTY_NAME", ""),
-                      "manager": mgr, "packages": pkgs, "advisories": adv, "reboot_required": reboot}))
+                      "manager": mgr, "packages": pkgs, "advisories": adv, "reboot_required": reboot, "health": health()}))
 
 
 if __name__ == "__main__":

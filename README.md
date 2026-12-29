@@ -10,7 +10,9 @@ Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und 
 
 - **Eine VM, ein Skript:** `install-ansible-proxmox.sh` lädt ein Debian-Cloud-Image, erstellt die VM `ansible01`, installiert Docker, Ansible (als Container), Panel, Apprise und fail2ban.
 - **Automatische Server-Erkennung:** Alle laufenden Linux-VMs, -LXCs und Windows-VMs werden aus Proxmox gelesen (auch mehrere Hosts). Vorlagen und gestoppte Systeme werden ausgelassen.
-- **Updates & Schwachstellen:** pro Server die ausstehenden Updates mit CVEs, CVSS und Einstufung; aktiv ausgenutzte Lücken (CISA KEV, Microsoft) werden als kritisch markiert. Täglich 06:15 neu.
+- **Updates & Schwachstellen:** pro Server die ausstehenden Updates mit Einstufung und den schlimmsten Punkten auf Deutsch; aktiv ausgenutzte Lücken (CISA KEV, Microsoft) werden als kritisch markiert. Dreimal täglich neu, mit Verlauf und „Jetzt patchen“.
+- **Warnungen:** neue kritische Lücken, fast volle Platten und ablaufende Zertifikate sofort per Push (Bark, leise) und E-Mail.
+- **Monatsbericht** per E-Mail und **Server-Zustand** (Platte, RAM, Laufzeit) in der Übersicht.
 - **Greenbone/OpenVAS:** Scan-Ergebnisse je Server im Panel, Server-Liste als Ziel an Greenbone übergeben, Scan starten.
 - **Windows-Server** (2019/2022/2025): Windows-Updates über OpenSSH mit Key, vorher Snapshot, Neustart nur wenn nötig, Dienst-Prüfung. Gesperrte Updates per KB-Nummer.
 - **Update-Wellen pro Monat:** Welle 1 Pilot, Welle 2 unkritisch, Welle 3 kritisch, Welle 4 Proxmox-Hosts. Dazu drei Webserver-Abschnitte, die nacheinander laufen.
@@ -174,6 +176,10 @@ Reiter **Schwachstellen** im Panel oder `patchweek --vulns`:
    - RHEL/Rocky/Alma: CVEs und Schweregrad direkt aus `dnf updateinfo`.
 3. Optional **Greenbone/OpenVAS** (Einstellungen → Greenbone): die Befunde des jeweils letzten Scans werden über die IP den Servern zugeordnet.
 
+4. `scripts/erklaerung.py` macht daraus kurze deutsche Sätze (aus CVSS-Vektor, Paketname und Greenbone-Feldern, alles in der VM). `scripts/certs.py` prüft die Zertifikate der Websites, `scripts/alerts.py` meldet Neues.
+
+Das läuft um 06:15, 12:15 und 18:15 (`ansible-patch-vulns.timer`). Der Verlauf liegt in `status/vulns-history.jsonl`.
+
 Die Listen werden in `/var/lib/ansible-patch/cve` zwischengespeichert. Die VM braucht dafür Zugriff auf `api.osv.dev`, `api.msrc.microsoft.com` und `www.cisa.gov`.
 
 **Greenbone anbinden:** GMP über TLS (Port 9390), oder per SSH zum Greenbone-Host und dort `socat` auf den gvmd-Socket (bei den Community-Containern liegt er im Volume `greenbone-community-edition_gvmd_socket_vol`). Benutzer und Passwort trägst du im Panel ein; das Passwort liegt nur in `settings.json` (Rechte 600).
@@ -212,6 +218,8 @@ Reiter im Panel: **Übersicht**, **Server & Plan**, **Zeitplan**, **Updates star
 Alle Meldungen laufen über den [Apprise](https://github.com/caronc/apprise)-Container.
 
 - **E-Mail per SMTP:** Panel → Einstellungen → E-Mail-Benachrichtigung (Server, Port 587/465, Benutzer, Passwort, Absender, Empfänger).
+- **Push aufs iPhone:** App [Bark](https://github.com/Finb/Bark) installieren und die dort angezeigte Adresse unter Einstellungen → Push aufs iPhone einfügen. Meldungen kommen ohne Ton.
+- **Warnungen und Monatsbericht:** Einstellungen → Warnungen und Monatsbericht: was sofort gemeldet wird, Grenzwerte für Platte und Zertifikat, weitere Domains, Bericht an/aus.
 - **Andere Dienste:** Panel → Einstellungen → Apprise-Ziele, z. B. `discord://ID/TOKEN`, `tgram://BOT/CHAT`, `ntfy://thema`.
 - **Gemeldet wird:** fehlgeschlagene oder abgebrochene Läufe, hängende Server, Rollbacks, abgestürzte Dienste in der VM und fail2ban-Sperren. Optional jeder Lauf.
 
@@ -232,7 +240,8 @@ Alle Meldungen laufen über den [Apprise](https://github.com/caronc/apprise)-Con
 | `patchweek --cleanup` | alte Pre-Update-Snapshots löschen |
 | `patchweek --doctor` | Vorab-Prüfung: Dienste, Speicher, alle Server per SSH erreichbar? |
 | `patchweek --backup` | Einstellungen sichern (`--backup --list`, `--backup --restore DATEI`). Läuft auch automatisch sonntags 02:00, die letzten 8 bleiben in `/var/backups/ansible-patch`. Enthält Passwörter und SSH-Key, nicht weitergeben. |
-| `patchweek --vulns` | ausstehende Updates und Schwachstellen prüfen |
+| `patchweek --vulns` | ausstehende Updates und Schwachstellen prüfen, danach Zertifikate prüfen und Neues melden |
+| `patchweek --monthly` | Monatsbericht des Vormonats senden |
 | `touch /opt/ansible-patch/PAUSE` | Change-Freeze an (`rm` = aus) |
 | `systemctl list-timers 'ansible-patch*'` | nächste Termine |
 
@@ -252,10 +261,11 @@ Protokolle: `/var/log/ansible-patch/`.
 │   ├── inventory/            # hosts.yml (Beispiel), group_vars
 │   ├── playbooks/            # patch-week (Linux + Windows), pve-hosts, pending, rollback, reboot, snapshot-*
 │   ├── tasks/                # Snapshot, Docker-Update, Health-Check, Notify
-│   ├── scripts/              # patchweek, Panel, Zeitplan, Erkennung, Assistent, vulns.py (CVE/Greenbone)
+│   ├── scripts/              # patchweek, Panel, Zeitplan, Erkennung, Assistent, vulns.py (CVE/Greenbone), alerts.py, certs.py, monthly.py
 │   ├── docker/               # Ansible-Image, Compose (Apprise, Status)
 │   ├── systemd/              # Timer und Dienste
 │   └── fail2ban/
+├── tests/                    # python3 -m unittest discover tests
 └── docs/KONZEPT.md
 ```
 
