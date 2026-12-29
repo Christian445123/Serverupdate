@@ -881,6 +881,19 @@ def _apprise_store(urls):
         raise RuntimeError(f"Apprise hat die Ziele abgelehnt (HTTP {code}): {txt[:300]}")
 
 
+def apprise_repair(tries=20, wait=15):
+    """Einmal nach dem Start: ein von Apprise umgeschriebenes E-Mail-Ziel wieder mit vollem Benutzer ablegen."""
+    for _ in range(tries):
+        try:
+            urls = _apprise_urls()
+            if any(urllib.parse.urlsplit(u).username for u in urls if mail_parse(u)):
+                _apprise_store(urls)
+                print("E-Mail-Ziel in Apprise repariert (SMTP-Benutzer war gekürzt)", flush=True)
+            return
+        except Exception:   # Container startet evtl. noch
+            time.sleep(wait)
+
+
 MAIL = ("mailto://", "mailtos://")
 
 
@@ -903,7 +916,7 @@ def mail_parse(url):
         acc = m.group(1) if m else f"{user}@{u.hostname}"
         if user == acc.split("@")[0]:
             user = acc                      # gekürzten Benutzer wiederherstellen
-        to = ",".join(un(x) for x in u.path.split("/") if x) or q.get("to", "")
+        to = ",".join(un(x) for x in u.path.split("/") if x) or q.get("to", "") or acc   # ohne Empfänger = an den Absender
     return {"account": acc, "user": user, "password": pw, "to": to, "smtp": q.get("smtp", ""),
             "port": str(u.port or ("465" if q.get("mode") == "ssl" else ""))}
 
@@ -1503,4 +1516,5 @@ if __name__ == "__main__":
     print(f"Patch-Plan Weboberfläche auf Port {PORT}")
     threading.Thread(target=warm, daemon=True).start()
     threading.Thread(target=scan_watch, daemon=True).start()
+    threading.Thread(target=apprise_repair, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

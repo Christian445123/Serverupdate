@@ -106,6 +106,17 @@ class Ziele(unittest.TestCase):
         self.assertEqual(self.web.mail_parse(alt), m)
         self.assertIsNone(self.web.mail_parse("mailtos://user:pw@gmail.com"))
 
+    def test_mail_reparatur_nach_start(self):
+        alt = "mailtos://p:s%2B%2Fx@example.org:587/?smtp=mail.example.org&mode=starttls&from=Patch-Management"
+        store = []
+        with mock.patch.object(self.web, "_apprise_store", store.append):
+            for urls in ([alt, "discord://1/2"], [self.web.mail_url(self.web.mail_parse(alt))], ["mailtos://u:p@gmail.com"], []):
+                with mock.patch.object(self.web, "_apprise_urls", lambda: urls):
+                    self.web.apprise_repair(1, 0)
+        self.assertEqual(store, [[alt, "discord://1/2"]])       # nur die gekürzte Form
+        m = self.web.mail_parse(alt)
+        self.assertEqual((m["user"], m["to"], m["password"]), ("p@example.org", "p@example.org", "s+/x"))
+
     def test_push_leise_und_email_bleibt(self):
         store = []
         with mock.patch.object(self.web, "_apprise_urls", lambda: ["discord://1/2", "barks://api.day.app/altalt1/"]), \

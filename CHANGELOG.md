@@ -11,7 +11,7 @@
 - **Monatsbericht** per E-Mail am 1. um 08:00 (`patchweek --monthly`), im Panel auch als Vorschau
 - Prüfung der Schwachstellen jetzt dreimal täglich: 06:15, 12:15 und 18:15
 - Panel am Handy: Seiten laufen nicht mehr über den rechten Rand hinaus
-- Fix: Apprise kürzte beim Speichern den SMTP-Benutzer `name@domain` auf `name`, dadurch lehnten viele Mailserver die Anmeldung ab. Vorhandene Einträge werden beim nächsten Speichern von E-Mail, Push oder Apprise-Zielen repariert
+- Fix: Apprise kürzte beim Speichern den SMTP-Benutzer `name@domain` auf `name`, dadurch lehnten viele Mailserver die Anmeldung ab. Ein vorhandener Eintrag wird nach dem Update beim Start des Panels von selbst repariert
 
 ## 1.5.0 – 2026-12-29
 
