@@ -1,0 +1,8 @@
+[Unit]
+OnFailure=ansible-patch-failure@%n.service
+Description=Proxmox Patch-Management: nach dem Host-Neustart prüfen, ob alles wieder läuft
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ansible-patch/scripts/run-patchweek.sh --services-deferred

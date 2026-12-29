@@ -1,0 +1,9 @@
+[Unit]
+Description=Offene Dienste-Vergleiche nachholen (nach Neustart des Proxmox-Hosts der Ansible-VM)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,28 @@
+---
+# Vor dem Update: merken, was läuft (Dienste, Container, offene Ports, auf Proxmox-Hosts VMs/LXCs).
+# Gespeichert in status/.services/<server>.json. Abschaltbar mit services_check: false
+- name: "[Dienste] Stand vor dem Update ermitteln"
+  ansible.builtin.include_tasks: services_collect.yml
+  vars: {_svc_expect: [], _svc_args: "", _svc_stable: 0, _svc_wait: 0}
+
+- name: "[Dienste] Stand vor dem Update speichern"
+  ansible.builtin.command:
+    argv: [python3, "{{ playbook_dir }}/../scripts/svccheck.py", before, "{{ inventory_hostname }}",
+           --ignore, "{{ services_check_ignore | default([]) | to_json }}"]
+    stdin: "{{ _svc_now | to_json }}"
+  register: _svc_saved
+  delegate_to: localhost
+  become: false
+  vars: {ansible_shell_type: sh}
+  changed_when: false
+  when: _svc_now.running is defined
+
+- name: "[Dienste] Vergleichsliste"
+  ansible.builtin.set_fact:
+    _svc_before: "{{ (_svc_saved.stdout | from_json).before if _svc_now.running is defined else [] }}"
+    service_check: {checked: false}
+
+- name: "[Dienste] Hinweis – Stand konnte nicht ermittelt werden"
+  ansible.builtin.debug:
+    msg: "WARNUNG – {{ inventory_hostname }}: laufende Dienste nicht lesbar, nach dem Update wird nicht verglichen."
+  when: _svc_now.running is not defined

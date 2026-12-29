@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.0 – 2026-12-29
+
+- **Läuft nach dem Update wieder alles?** Vor jedem Update wird gespeichert, was auf dem Server läuft: Dienste, Docker-/Podman-Container (mit Healthcheck), offene Ports, auf Proxmox-Hosts auch VMs und LXCs. Danach wird verglichen; Dienste haben nach einem Neustart bis zu 5 Minuten Zeit (Proxmox-Hosts 10). Gilt für Linux, Windows, Proxmox-Hosts und „Neu starten“
+- Läuft etwas nicht mehr: **kritische Meldung per Push und E-Mail**, auch wenn „Wann melden“ auf „nie“ steht. Ebenso, wenn ein Server beim Update scheitert oder nicht mehr erreichbar ist. Es wird nichts automatisch zurückgesetzt
+- Proxmox-Host, auf dem die Ansible-VM selbst läuft: der Vergleich wird nach dem zeitversetzten Neustart nachgeholt (`ansible-patch-services.timer`)
+- Scheitert ein Update mittendrin, gilt der Stand davor 24 Stunden weiter, damit ein kaputter Zustand nicht zum Normalzustand wird
+- Panel: „Dienste vergleichen“ je Server (vorher/nachher, „Erneut prüfen“), Hinweis auf der Übersicht, Ausnahmen in den Optionen je Server
+- Panel warnt auf der Übersicht, wenn für kritische Meldungen keine E-Mail oder kein Push eingerichtet ist
+- `notify.py --critical` für dringende Meldungen (ntfy, Gotify und Pushover mit hoher Priorität, Bark bleibt wie eingestellt)
+- Fix: Optionen eines Servers, von der Übersicht aus geöffnet, zeigten leere Felder und überschrieben beim Speichern die vorhandenen
+
 ## 1.5.0 – 2026-12-29
 
 - **Laufender Greenbone-Scan im Panel:** Aufgabe, Fortschritt und Startzeit stehen oben auf jeder Seite, auch bei Scans, die direkt in Greenbone gestartet wurden

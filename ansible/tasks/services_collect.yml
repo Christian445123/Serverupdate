@@ -1,0 +1,31 @@
+---
+# Ermittelt, was auf dem Server läuft (ändert nichts) -> _svc_now {running: [...], boot_id: ...}
+# Erwartet: _svc_expect (Liste, auf die gewartet wird; leer = nur einmal messen), _svc_args, _svc_stable
+- name: "[Dienste] Was läuft? (Linux)"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../scripts/remote/services-linux.py --stable {{ _svc_stable }} {{ _svc_args }}"
+    executable: python3
+  register: _svc_lin
+  changed_when: false
+  ignore_errors: true
+  retries: "{{ (_svc_wait | int // 15) + 1 }}"
+  delay: 15
+  until: _svc_expect | difference((_svc_lin.stdout | default('{}', true) | from_json).running | default([])) | length == 0
+  when: "'windows' not in group_names"
+
+- name: "[Dienste] Was läuft? (Windows)"
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/remote/services-windows.ps1') | replace('__STABLE__', _svc_stable | string) }}"
+  register: _svc_win
+  changed_when: false
+  ignore_errors: true
+  retries: "{{ (_svc_wait | int // 15) + 1 }}"
+  delay: 15
+  until: _svc_expect | difference((_svc_win.output | default(['{}'], true) | first | from_json).running | default([])) | length == 0
+  when: "'windows' in group_names"
+
+- name: "[Dienste] Ergebnis übernehmen"
+  ansible.builtin.set_fact:
+    _svc_now: >-
+      {{ (_svc_win.output | default(['{}'], true) | first | from_json) if 'windows' in group_names
+         else (_svc_lin.stdout | default('{}', true) | from_json) }}

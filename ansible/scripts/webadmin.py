@@ -101,7 +101,7 @@ def collect(refresh=False):
             r["mode"], r["fixed"] = fx[0], fx[1] or "feste Regel"
         r["last"] = last.get(r["name"])
         o = opts.get(r["name"], {})
-        r["hold"], r["skip"] = o.get("hold", []), o.get("skip", [])
+        r["hold"], r["skip"], r["svc_ignore"] = o.get("hold", []), o.get("skip", []), o.get("svc_ignore", [])
         nxt = setup.mode_next(r["mode"]) if r["key_ok"] is not False else None
         r["next"] = nxt.strftime("%a %d.%m.%Y %H:%M").replace("Tue", "Di").replace("Mon", "Mo").replace(
             "Wed", "Mi").replace("Thu", "Do").replace("Fri", "Fr").replace("Sat", "Sa").replace("Sun", "So") if nxt else None
@@ -186,6 +186,11 @@ def build_args(b):
         if b.get("confirm") != srv:
             raise ValueError("Zur Bestätigung den Servernamen eintippen.")
         return ["--rollback", srv] + ([snap] if snap else []), f"Rollback {srv}" + (f" → {snap}" if snap else "")
+    if a == "services":
+        srv = str(b.get("server") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", srv):
+            raise ValueError("ungültiger Servername")
+        return ["--services-check", srv], f"Dienste vergleichen {srv}"
     if a == "snapshots":
         return ["--snapshots"], "Snapshots einlesen"
     if a == "report":
@@ -432,10 +437,42 @@ def overview(refresh=False):
         counts[srv.get("mode")] = counts.get(srv.get("mode"), 0) + 1
     d["counts"] = counts
     d["window"] = "laut Zeitplan"
+    d.update(alert_ways())
     j = job_state()
     j.pop("log", None)
     d["job"] = j
     return d
+
+
+ALERT = {"t": 0.0, "d": {}}
+
+
+def alert_ways():
+    """Kommen kritische Meldungen an? email_ready/push_ready: True, False oder None (Apprise nicht erreichbar)."""
+    if time.time() - ALERT["t"] > 60:
+        s = notifier.load()
+        try:
+            urls = notifier.apprise_urls(s) if s.get("apprise_password") else []
+            mail = [u for u in urls if u.startswith(("mailto://", "mailtos://"))]
+            ALERT["d"] = {"email_ready": bool(mail),
+                          "push_ready": len(urls) > len(mail)
+                          or bool(s.get("notify_webhook_url") and s.get("notify_format") != "apprise")}
+        except RuntimeError:
+            ALERT["d"] = {"email_ready": None, "push_ready": None}
+        ALERT["t"] = time.time()
+    return ALERT["d"]
+
+
+def services_get(host):
+    """Stand vor und nach dem letzten Update (status/.services/<server>.json)."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", host or "") or host.startswith("."):
+        raise ValueError("ungültiger Servername")
+    try:
+        with open(os.path.join(BASE, "status", ".services", host + ".json")) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {"host": host, "saved": False}
+    return dict(d, saved=True)
 
 
 def schedule_get(start=None, n=3):
@@ -704,25 +741,11 @@ def notify_test(b):
     notifier.send("Testnachricht", "Die Benachrichtigung vom Patch-Panel funktioniert. ✔", s)
 
 
-APPRISE_BASE = notifier.APPRISE_URL.split("/notify/")[0]
 APPRISE_KEY = notifier.APPRISE_URL.rsplit("/", 1)[1]
 
 
-def _apprise(path, payload=None):
-    import urllib.request
-    import urllib.error
-    pw = notifier.load().get("apprise_password") or ""
-    req = urllib.request.Request(APPRISE_BASE + path, method="POST",
-                                 data=json.dumps(payload or {}).encode(),
-                                 headers={"Content-Type": "application/json", "Accept": "text/plain",
-                                          "Authorization": "Basic " + base64.b64encode(f"admin:{pw}".encode()).decode()})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status, r.read().decode(errors="replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode(errors="replace")
-    except OSError as e:
-        raise RuntimeError(f"Apprise nicht erreichbar ({APPRISE_BASE}): {e}") from e
+_apprise = notifier.apprise
+_apprise_urls = notifier.apprise_urls
 
 
 def apprise_targets():
@@ -753,15 +776,6 @@ def apprise_targets_save(b):
     code, txt = _apprise(f"/add/{APPRISE_KEY}", {"urls": " ".join(urls)})
     if code != 200:
         raise RuntimeError(f"Apprise hat die Ziele abgelehnt (HTTP {code}): {txt[:300]}")
-
-
-def _apprise_urls():
-    code, txt = _apprise(f"/get/{APPRISE_KEY}")
-    if code in (204, 404):
-        return []
-    if code != 200:
-        raise RuntimeError(f"Apprise antwortet mit HTTP {code}")
-    return [x.strip() for x in re.split(r"[\s,]+", txt) if "://" in x and not x.lstrip().startswith("#")]
 
 
 EMAIL_RE = r"[^@\s<>,;'\"]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
@@ -871,8 +885,13 @@ def hostopts_save(b):
             raise ValueError(f"Zeitraum verkehrt herum: {x}")
         skip.append(x)
     d = hostopts_load()
-    if hold or skip:
-        d[name] = {"hold": sorted(set(hold)), "skip": sorted(set(skip))}
+    ign = [str(x).strip() for x in (b["svc_ignore"] or []) if str(x).strip()] if "svc_ignore" in b \
+        else d.get(name, {}).get("svc_ignore", [])
+    for x in ign:
+        if len(x) > 120 or not re.fullmatch(r"[\w .:@/()*?+-]+", x):
+            raise ValueError(f"ungültiger Eintrag: {x[:40]}")
+    if hold or skip or ign:
+        d[name] = {"hold": sorted(set(hold)), "skip": sorted(set(skip)), "svc_ignore": sorted(set(ign))}
     else:
         d.pop(name, None)
     tmp = HOSTOPTS + ".tmp"
@@ -1209,6 +1228,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(d, ensure_ascii=False))
             if path == "/api/whoami":
                 return self.send(200, json.dumps({"role": self.role, "viewer_set": bool(viewer_password())}))
+            if path == "/api/services":
+                q = urllib.parse.parse_qs(url.query)
+                return self.send(200, json.dumps(services_get(q.get("host", [""])[0]), ensure_ascii=False))
             if path == "/api/vulns":
                 return self.send(200, vulns_get())
             if path == "/api/greenbone-scan":
@@ -1266,6 +1288,7 @@ class H(BaseHTTPRequestHandler):
                         posts[self.path](body)
                 else:
                     posts[self.path](body)
+                ALERT["t"] = 0.0                       # Meldewege könnten sich geändert haben
                 return self.send(200, '{"ok":true}')
             except (BrokenPipeError, ConnectionResetError):
                 return
