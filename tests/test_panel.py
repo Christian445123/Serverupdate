@@ -84,6 +84,11 @@ class Meldungen(unittest.TestCase):
         self.ok = True
         self.assertEqual(self.run_with([self.CRIT]), 1)
 
+    def test_push_ok_mail_wird_nachgeholt(self):
+        res = {"push": True, "email": False, "errors": ["x"]}
+        self.al.notify.critical = lambda *a, **k: self.sent.append("push") or res
+        self.assertEqual([self.run_with([self.CRIT]), self.run_with([self.CRIT]), self.run_with([self.CRIT])], [1, 1, 0])
+
     def test_spaeter_ausgenutzt_ist_neu(self):
         self.run_with([self.CRIT])
         self.assertEqual(self.run_with([dict(self.CRIT, kev=["CVE-1"], exploited=True)]), 1)

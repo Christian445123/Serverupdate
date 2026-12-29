@@ -1,0 +1,39 @@
+---
+# Nach dem Update: läuft wieder alles, was vorher lief? Wartet bis zu services_check_wait Sekunden
+# (Standard 300), weil Dienste nach einem Neustart Zeit brauchen. Fehlt dann noch etwas, geht eine
+# kritische Meldung raus (Push + E-Mail). Der Lauf selbst geht weiter, es wird nichts zurückgesetzt.
+- name: "[Dienste] Vergleich mit dem Stand vor dem Update"
+  when: _svc_before | default([]) | length > 0
+  block:
+    - name: "[Dienste] Stand nach dem Update ermitteln"
+      ansible.builtin.include_tasks: services_collect.yml
+      vars:
+        _svc_expect: "{{ _svc_before }}"
+        _svc_args: "--all-nodes"
+        _svc_stable: 10
+        _svc_wait: "{{ services_check_wait | default(300) }}"
+
+    - name: "[Dienste] Vergleichen und speichern"
+      ansible.builtin.command:
+        argv: "{{ ['python3', playbook_dir ~ '/../scripts/svccheck.py', 'after', inventory_hostname,
+                   '--ignore', services_check_ignore | default([]) | to_json]
+                  + (['--notify'] if services_check_notify | default(true) | bool else []) }}"
+        stdin: "{{ _svc_now | to_json }}"
+      register: _svc_cmp
+      delegate_to: localhost
+      become: false
+      vars: {ansible_shell_type: sh}
+      changed_when: false
+      when: _svc_now.running is defined
+
+    - name: "[Dienste] Ergebnis merken"
+      ansible.builtin.set_fact:
+        service_check: "{{ (_svc_cmp.stdout | from_json) if _svc_now.running is defined else {'checked': false} }}"
+
+    - name: "[Dienste] Ergebnis"
+      ansible.builtin.debug:
+        msg: >-
+          {{ (inventory_hostname ~ ': Vergleich nicht möglich – laufende Dienste nicht lesbar') if not service_check.checked
+             else (inventory_hostname ~ ': alles läuft wieder (' ~ service_check.count ~ ' geprüft)') if service_check.missing | length == 0
+             else ('WARNUNG – ' ~ inventory_hostname ~ ': läuft nach dem Update NICHT mehr: ' ~ service_check.missing | join(', ')
+                   ~ (' | Meldung: ' ~ service_check.alert | to_json if service_check.alert is defined else '')) }}

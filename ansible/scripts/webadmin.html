@@ -208,6 +208,8 @@ details.tbl summary{cursor:pointer;color:var(--mut);font-size:12.5px}
 <section id="s-overview">
  <div class="head"><div><h1>Übersicht</h1><p id="ovSub">Stand der Updates aller Server</p></div>
   <button class="ghost" onclick="loadOverview(true)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg>Aktualisieren</button></div>
+ <div id="alertBanner" class="card" style="padding:12px 18px;margin-bottom:16px;border-color:var(--err);background:var(--errbg);color:var(--err)" hidden>
+  <b>Kritische Meldungen kommen nicht überall an:</b> <span id="alertTxt"></span>. <a href="#settings" style="color:inherit;text-decoration:underline">Jetzt einrichten</a></div>
  <div id="freezeBanner" class="card" style="padding:12px 18px;margin-bottom:16px;border-color:var(--warn);background:var(--warnbg);color:var(--warn)" hidden>
   Change-Freeze aktiv: automatische Läufe werden übersprungen. Manuelle Läufe sind weiter möglich.</div>
  <div class="grid tiles" id="tiles"></div>
@@ -447,10 +449,13 @@ function pillResult(l){if(!l)return'<span class="pill p-mut">noch nie</span>';
  const st=l.status==='ok'?'<span class="pill p-ok">OK</span>':'<span class="pill p-err">Fehler</span>';
  const pk=l.packages!=null&&l.packages!==''?` <span class="dim">${esc(l.packages)} Pakete</span>`:'';
  const rb=l.reboot==='pending'?' <span class="pill p-warn">Neustart offen</span>':'';
- return `${st}${pk}${rb}<div class="sub">${fdt(l.time)}</div>`}
+ const sv=(l.services||{}).missing||[];
+ const sm=sv.length?` <span class="pill p-err" title="${esc(sv.join(', '))}">${sv.length} läuft nicht mehr</span>`:'';
+ return `${st}${pk}${rb}${sm}<div class="sub">${fdt(l.time)}</div>`}
 $('#stLink').href=`http://${location.hostname}:8088/status.json`;
 
 /* ---------- Übersicht ---------- */
+const svcMiss=x=>((x.last||{}).services||{}).missing||[];
 let OV=null,HE=null;
 async function loadOverview(force){
  if(!OV)$('#tiles').innerHTML=Array(6).fill('<div class="card tile"><div class="skel" style="width:60%"></div><div class="skel" style="width:40%;height:28px;margin-top:10px"></div></div>').join('');
@@ -467,10 +472,12 @@ async function loadOverview(force){
 
  const runs=(OV.last_runs||[]).slice(0,6);
  $('#lastList').innerHTML=runs.map(r=>`<div class="li"><span class="pill ${r.result==='ok'?'p-ok':r.result==='stopped'?'p-warn':'p-err'} nodot" style="width:62px;justify-content:center">${r.result==='ok'?'OK':r.result==='stopped'?'Stopp':'Fehler'}</span><div><div class="name">${esc(r.run)}${r.check?' <span class="badge">Test</span>':''}</div><div class="sub">Dauer ${dur(r.start,r.end)}</div></div><div class="when"><div>${fdt(r.start)}</div><div class="sub">${rel(r.start)}</div></div></div>`).join('')||'<div class="empty">Noch keine Läufe</div>';
- const at=(OV.servers||[]).filter(x=>(x.last&&x.last.status!=='ok')||(x.last&&x.last.reboot==='pending')||(!x.key_ok&&x.mode!=='never'));
- $('#attn').innerHTML=at.map(x=>`<div class="li"><div><div class="name">${esc(x.name)}</div><div class="sub">${esc(x.ip||'')}</div></div><div style="margin-left:auto;display:flex;gap:6px">${!x.key_ok&&x.mode!=='never'?'<span class="pill p-err">SSH-Key fehlt</span>':''}${x.last&&x.last.status!=='ok'?'<span class="pill p-err">letzter Lauf fehlgeschlagen</span>':''}${x.last&&x.last.reboot==='pending'?'<span class="pill p-warn">Neustart offen</span>':''}${x.last&&x.last.reboot==='pending'&&x.mode!=='4'?`<button class="ghost sm" data-reboot="${esc(x.name)}">Jetzt neu starten</button>`:''}${x.mode!=='4'?`<button class="dots" data-menu="${esc(x.name)}" title="Aktionen">⋯</button>`:''}</div></div>`).join('')+healthAttn()||'<div class="empty">✓ Alles in Ordnung</div>';renderHealth();
- bindMenus('#attn');$$('#attn [data-reboot]').forEach(b=>b.onclick=()=>srvAction('reboot',b.dataset.reboot));
- $('#navErr').hidden=!s.error;$('#navErr').textContent=s.error||'';
+ const at=(OV.servers||[]).filter(x=>(x.last&&x.last.status!=='ok')||(x.last&&x.last.reboot==='pending')||svcMiss(x).length||(!x.key_ok&&x.mode!=='never'));
+ $('#attn').innerHTML=at.map(x=>`<div class="li"><div><div class="name">${esc(x.name)}</div><div class="sub">${esc(x.ip||'')}</div></div><div style="margin-left:auto;display:flex;gap:6px">${!x.key_ok&&x.mode!=='never'?'<span class="pill p-err">SSH-Key fehlt</span>':''}${x.last&&x.last.status!=='ok'?'<span class="pill p-err">letzter Lauf fehlgeschlagen</span>':''}${x.last&&x.last.reboot==='pending'?'<span class="pill p-warn">Neustart offen</span>':''}${svcMiss(x).length?`<span class="pill p-err">${svcMiss(x).length} läuft nicht mehr</span><button class="ghost sm" data-svc="${esc(x.name)}">Ansehen</button>`:''}${x.last&&x.last.reboot==='pending'&&x.mode!=='4'?`<button class="ghost sm" data-reboot="${esc(x.name)}">Jetzt neu starten</button>`:''}${x.mode!=='4'?`<button class="dots" data-menu="${esc(x.name)}" title="Aktionen">⋯</button>`:''}</div></div>`).join('')+healthAttn()||'<div class="empty">✓ Alles in Ordnung</div>';renderHealth();
+ $$('#attn [data-svc]').forEach(b=>b.onclick=()=>svcDialog(b.dataset.svc));bindMenus('#attn');$$('#attn [data-reboot]').forEach(b=>b.onclick=()=>srvAction('reboot',b.dataset.reboot));
+ const ne=(s.error||0)+(s.services_missing||0);$('#navErr').hidden=!ne;$('#navErr').textContent=ne||'';
+ const al=[];if(OV.email_ready===false)al.push('keine E-Mail');if(OV.push_ready===false)al.push('kein Push');if(OV.email_ready===null)al.push('Apprise nicht erreichbar');
+ $('#alertBanner').hidden=!al.length;$('#alertTxt').textContent=al.join(' und ');
  $('#freezeBanner').hidden=!s.paused;$('#pause').checked=!!s.paused;
  $('#gen').textContent=OV.generated?new Date(OV.generated).toLocaleTimeString('de-AT',{hour:'2-digit',minute:'2-digit'}):'';
  $('#verTxt').textContent=OV.version?'Version '+OV.version:'';
@@ -637,9 +644,9 @@ function srvInfo(n){const r=rows.find(x=>x.name===n);if(r)return{pve:r.kind==='p
 function bindMenus(root){$$(root+' [data-menu]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();srvMenu(b,b.dataset.menu)})}
 function srvMenu(el,name){document.querySelector('.menu')?.remove();const i=srvInfo(name);const m=document.createElement('div');m.className='card menu';
  const r=el.getBoundingClientRect();m.style.left=Math.max(8,Math.min(r.right-230,innerWidth-240))+'px';m.style.top=Math.min(r.bottom+4,innerHeight-220)+'px';
- m.innerHTML=`<div class="mh">${esc(name)}</div>${i.mode==='never'?'':'<button data-x="server">Jetzt updaten</button><button data-x="test">Testlauf (nur anzeigen)</button>'}<button data-x="live">Live ansehen</button><button data-x="reboot">Neu starten</button>${i.pve?'<button data-x="snaps">Snapshots / Rollback …</button>':''}<button data-x="opts">Optionen (Paket-Sperren, Ausnahme-Tage) …</button>`;
+ m.innerHTML=`<div class="mh">${esc(name)}</div>${i.mode==='never'?'':'<button data-x="server">Jetzt updaten</button><button data-x="test">Testlauf (nur anzeigen)</button>'}<button data-x="live">Live ansehen</button><button data-x="svc">Dienste vergleichen</button><button data-x="reboot">Neu starten</button>${i.pve?'<button data-x="snaps">Snapshots / Rollback …</button>':''}<button data-x="opts">Optionen (Sperren, Ausnahmen) …</button>`;
  document.body.appendChild(m);const close=()=>{m.remove();document.removeEventListener('click',close)};setTimeout(()=>document.addEventListener('click',close));
- m.querySelectorAll('button').forEach(b=>b.onclick=()=>{close();const x=b.dataset.x;if(x==='snaps'){location.hash='#snaps';snFilter=name;return}if(x==='opts'){optDialog(name);return}if(x==='live'){$('#lvFollow').checked=false;location.hash='#live';lvFill().then(()=>{$('#lvHost').value=name;lvPoll()});return}srvAction(x==='test'?'server':x,name,x==='test')})}
+ m.querySelectorAll('button').forEach(b=>b.onclick=()=>{close();const x=b.dataset.x;if(x==='snaps'){location.hash='#snaps';snFilter=name;return}if(x==='opts'){optDialog(name);return}if(x==='svc'){svcDialog(name);return}if(x==='live'){$('#lvFollow').checked=false;location.hash='#live';lvFill().then(()=>{$('#lvHost').value=name;lvPoll()});return}srvAction(x==='test'?'server':x,name,x==='test')})}
 async function srvAction(a,name,check){let extra='';
  if(a==='server'&&!check){const i=await api('api/patch-info?server='+encodeURIComponent(name)).catch(()=>({}));
   if(i.snapshot===false)extra+=' Vorher wird KEIN Snapshot gemacht, weil der Server nicht auf deinem Proxmox läuft.';
@@ -770,6 +777,20 @@ $('#lvUrlSave').onclick=async()=>{const h=$('#lvHost').value;if(!h){toast('Erst 
  try{await post('api/weburl',{host:h,url:$('#lvUrl').value});toast($('#lvUrl').value?'URL gespeichert':'URL entfernt');lvPrev.web=undefined;lvPoll()}catch(e){toast(e.message,1)}};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&location.hash==='#live')lvPoll()});
 
+/* ---------- Dienste vor/nach dem Update ---------- */
+async function svcDialog(name){let d;try{d=await api('api/services?host='+encodeURIComponent(name))}catch(e){toast(e.message,1);return}
+ const m=document.createElement('div');m.className='modal';const mi=d.missing||[],nw=d.new||[],be=d.before||[];
+ const li=(a,c)=>`<div style="max-height:180px;overflow:auto;margin:4px 0 14px;font-size:13px;line-height:1.7">${a.map(x=>`<div style="color:${c}">${esc(x)}</div>`).join('')}</div>`;
+ const st=!d.saved?'<p>Noch kein Stand gespeichert. Vor dem nächsten Update merkt sich das System automatisch, was hier läuft.</p>':
+  `<p style="margin-bottom:14px">Stand vor dem Update: ${fdt(d.time_before)}<br>${d.open?(d.deferred?'Der Vergleich folgt nach dem geplanten Neustart.':'Nach dem Update wurde noch nicht verglichen (Lauf aktiv oder fehlgeschlagen).'):'Verglichen: '+fdt(d.time_after)}</p>`
+  +(d.open?'':mi.length?`<b style="color:var(--err)">Läuft nicht mehr (${mi.length})</b>${li(mi,'var(--err)')}`:'<p><span class="pill p-ok">Alles läuft wieder wie vorher</span></p>')
+  +(!d.open&&nw.length?`<b>Neu dazugekommen (${nw.length})</b>${li(nw,'var(--mut)')}`:'')
+  +`<details><summary style="cursor:pointer">Lief vor dem Update (${be.length})</summary>${li(be,'var(--mut)')}</details>`;
+ m.innerHTML=`<div class="card" style="width:min(560px,94vw);max-height:90vh;overflow:auto"><h3>Dienste auf ${esc(name)}</h3>${st}<div class="ctl" style="margin-top:14px"><button class="ghost">Schließen</button>${d.saved?'<button>Erneut prüfen</button>':''}</div></div>`;
+ document.body.appendChild(m);m.onclick=e=>{if(e.target===m)m.remove()};const [c,o]=m.querySelectorAll('.ctl button');c.onclick=()=>m.remove();
+ if(o)o.onclick=async()=>{o.disabled=true;try{await post('api/run',{action:'services',server:name});m.remove();toast('Prüfung läuft, dauert etwa eine halbe Minute');lastLen=-1;setTimeout(poll,400);
+  const iv=setInterval(async()=>{const j=await api('api/job').catch(()=>({running:true}));if(!j.running){clearInterval(iv);loadOverview();loadServers();svcDialog(name)}},3000)}catch(e){toast(e.message,1);o.disabled=false}}}
+
 /* ---------- Optionen je Server ---------- */
 const isoToday=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 function nextSkip(r){const t=isoToday();return (r.skip||[]).map(x=>x.split('..')).filter(p=>(p[1]||p[0])>=t).sort((a,b)=>a[0].localeCompare(b[0]))[0]}
@@ -778,19 +799,21 @@ function optTags(r){const h=r.hold||[],n=nextSkip(r);let t='';
  if(h.length)t+=`<span class="pill p-info nodot" title="Gesperrte Pakete (werden nicht aktualisiert): ${esc(h.join(', '))}">${h.length} Paket${h.length>1?'e':''} gesperrt</span>`;
  if(n){const on=n[0]<=isoToday();t+=`<span class="pill ${on?'p-warn':'p-mut'} nodot" title="Ausnahme-Tage: an diesen Tagen wird der Server bei automatischen Läufen ausgelassen">${on?'heute ausgelassen':'Pause '+dmy(n[0])}${n[1]?' – '+dmy(n[1]):''}</span>`}
  return t?`<div class="tags">${t}</div>`:''}
-function optDialog(name){const r=rows.find(x=>x.name===name)||{hold:[],skip:[]};const m=document.createElement('div');m.className='modal';
+async function optDialog(name){if(!rows.length)await loadServers();const r=rows.find(x=>x.name===name)||{hold:[],skip:[]};const m=document.createElement('div');m.className='modal';
  m.innerHTML=`<div class="card" style="width:min(560px,94vw)"><h3>Optionen für ${esc(name)}</h3>
   ${r.os==='windows'?'<p style="margin-bottom:6px"><b>Update-Sperren</b> – diese Windows-Updates werden nie automatisch installiert. Eine KB-Nummer pro Zeile, z. B. <code>KB5034439</code>.</p>':'<p style="margin-bottom:6px"><b>Paket-Sperren</b> – diese Pakete werden nie automatisch aktualisiert (<code>apt-mark hold</code>). Ein Paket pro Zeile, z. B. <code>mariadb-server</code>, <code>docker-ce</code>, <code>linux-image-amd64</code>.</p>'}
   <textarea id="oHold" style="max-width:none;min-height:70px">${esc((r.hold||[]).join('\n'))}</textarea>
   <p style="margin:14px 0 6px"><b>Ausnahme-Tage</b> – an diesen Tagen wird der Server bei automatischen Läufen ausgelassen (z. B. Event, Urlaub). „Jetzt updaten“ geht trotzdem.</p>
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><input type="date" id="oFrom"><span class="dim">bis</span><input type="date" id="oTo"><button class="ghost sm" id="oAdd">Hinzufügen</button></div>
   <textarea id="oSkip" style="max-width:none;min-height:70px" placeholder="2026-12-24&#10;2026-12-27..2027-01-02">${esc((r.skip||[]).join('\n'))}</textarea>
+  <p style="margin:14px 0 6px"><b>Beim Dienste-Vergleich ignorieren</b> – was nach einem Update nicht wieder laufen muss. Ein Eintrag pro Zeile, <code>*</code> ist erlaubt, z. B. <code>Dienst cups*</code> oder <code>Port 8080/tcp</code>.</p>
+  <textarea id="oSvc" style="max-width:none;min-height:50px">${esc((r.svc_ignore||[]).join('\n'))}</textarea>
   <div class="ctl" style="margin-top:14px"><button class="ghost">Abbrechen</button><button>Speichern</button></div></div>`;
  document.body.appendChild(m);const [c,o]=m.querySelectorAll('.ctl button');c.onclick=()=>m.remove();
  m.querySelector('#oAdd').onclick=()=>{const f=m.querySelector('#oFrom').value,t=m.querySelector('#oTo').value;if(!f){toast('Datum wählen',1);return}
   const ta=m.querySelector('#oSkip');ta.value=(ta.value.trim()?ta.value.trim()+'\n':'')+(t&&t!==f?f+'..'+t:f)};
  o.onclick=async()=>{const sp=v=>v.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean);
-  try{await post('api/hostopts',{name,hold:sp(m.querySelector('#oHold').value),skip:sp(m.querySelector('#oSkip').value)});m.remove();toast('Optionen gespeichert – gelten ab dem nächsten Lauf');await loadServers()}catch(e){toast(e.message,1)}}}
+  try{await post('api/hostopts',{name,hold:sp(m.querySelector('#oHold').value),skip:sp(m.querySelector('#oSkip').value),svc_ignore:sp(m.querySelector('#oSvc').value)});m.remove();toast('Optionen gespeichert – gelten ab dem nächsten Lauf');await loadServers()}catch(e){toast(e.message,1)}}}
 
 /* ---------- Statistik ---------- */
 const STEPC={apt_update:'#338ced',snapshot:'#e76624',install:'#00a888',docker:'#d28e05',reboot_check:'#e24d8b'};

@@ -17,6 +17,7 @@ Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und 
 - **Windows-Server** (2019/2022/2025): Windows-Updates über OpenSSH mit Key, vorher Snapshot, Neustart nur wenn nötig, Dienst-Prüfung. Gesperrte Updates per KB-Nummer.
 - **Update-Wellen pro Monat:** Welle 1 Pilot, Welle 2 unkritisch, Welle 3 kritisch, Welle 4 Proxmox-Hosts. Dazu drei Webserver-Abschnitte, die nacheinander laufen.
 - **Pro Server einstellbar:** Welle 1/2/3, Webserver-Abschnitt, nur manuell oder nie. SSH-Benutzer pro Server, Zugang nur per SSH-Key.
+- **Vorher/Nachher-Vergleich:** speichert vor dem Update, was läuft (Dienste, Container, Ports, VMs), und meldet kritisch per Push und E-Mail, wenn danach etwas fehlt.
 - **Snapshot vor dem Update** (nur Proxmox-Gäste, 7 Tage Aufbewahrung) und **Rollback** aus dem Panel.
 - **Docker:** `docker compose pull && up -d` für alle Compose-Projekte, danach prüfen, ob alles läuft.
 - **Externe Server** (Hetzner, VPS, andere Standorte): nur Updates, kein Snapshot.
@@ -235,6 +236,7 @@ Alle Meldungen laufen über den [Apprise](https://github.com/caronc/apprise)-Con
 | `patchweek --progress -f` | laufenden Patch mit Restzeit verfolgen |
 | `patchweek --stop` / `--kill` | sanft / sofort abbrechen |
 | `patchweek --reboot NAME` | Server neu starten |
+| `patchweek --services-check NAME` | läuft wieder alles wie vor dem letzten Update? |
 | `patchweek --snapshots` | Snapshot-Liste aktualisieren |
 | `patchweek --rollback NAME [preupd_…]` | Rollback auf (letzten) Snapshot |
 | `patchweek --cleanup` | alte Pre-Update-Snapshots löschen |

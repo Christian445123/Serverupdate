@@ -258,7 +258,7 @@ else
   echo "  WARNUNG: fail2ban-Konfiguration fehlerhaft:"; fail2ban-client -t 2>&1 | tail -5
 fi
 # Zeitpläne: Dienstag 22:00 Patchen, Sonntag 03:00 Snapshots aufräumen
-systemctl enable --now ansible-patch.timer ansible-patch-cleanup.timer ansible-patch-backup.timer >/dev/null 2>&1 || true
+systemctl enable --now ansible-patch.timer ansible-patch-cleanup.timer ansible-patch-backup.timer ansible-patch-services.timer >/dev/null 2>&1 || true
 python3 -I '${TARGET_DIR}'/scripts/status.py || true
 cd '${TARGET_DIR}'
 

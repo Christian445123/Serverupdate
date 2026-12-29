@@ -10,14 +10,14 @@
   gather_facts: false
   become: "{{ guest_become | default(false) }}"
   tasks:
+    - name: Merken, was vor dem Neustart läuft
+      ansible.builtin.include_tasks: ../tasks/services_before.yml
+      when: services_check | default(true) | bool and not ansible_check_mode
+
     - name: Neustart (Linux)
       ansible.builtin.reboot:
         reboot_timeout: "{{ reboot_timeout | default(900) }}"
         msg: "Neustart über das Patch-Panel"
-      when: "'windows' not in group_names"
-
-    - name: Gesundheitsprüfung (Linux)
-      ansible.builtin.include_tasks: ../tasks/health_check.yml
       when: "'windows' not in group_names"
 
     - name: Neustart (Windows)
@@ -25,6 +25,14 @@
         reboot_timeout: "{{ win_reboot_timeout | default(3600) }}"
         msg: "Neustart über das Patch-Panel"
       when: "'windows' in group_names"
+
+    - name: Läuft wieder alles wie vor dem Neustart?
+      ansible.builtin.include_tasks: ../tasks/services_after.yml
+      when: not ansible_check_mode
+
+    - name: Gesundheitsprüfung (Linux)
+      ansible.builtin.include_tasks: ../tasks/health_check.yml
+      when: "'windows' not in group_names"
 
     - name: Gesundheitsprüfung (Windows)
       ansible.builtin.include_tasks: ../tasks/health_check_windows.yml

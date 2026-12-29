@@ -22,6 +22,13 @@ reboot_timeout: 900
 patch_serial: "25%"                 # wie viele Gäste einer Welle parallel
 patch_max_fail_percentage: 0        # 0 = beim ersten Fehler Welle stoppen
 
+# --- Läuft nach dem Update wieder alles? ------------------------------
+# Vor dem Update wird gespeichert, was läuft (Dienste, Container, Ports, VMs/LXCs), danach
+# verglichen. Fehlt etwas: kritische Meldung per Push und E-Mail.
+services_check: true
+services_check_wait: 300            # so viele Sekunden darf das Hochfahren dauern
+services_check_ignore: []           # z. B. ["Dienst cups*", "Port 8080/tcp"], je Server im Panel (Optionen)
+
 # --- Proxmox-Hosts ----------------------------------------------------
 pve_reboot: auto                    # auto (nur bei neuem Kernel) | always | never
 pve_use_maintenance_mode: false     # true = ha-manager node-maintenance (PVE >= 7.3, HA nötig)

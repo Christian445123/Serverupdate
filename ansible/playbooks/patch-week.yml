@@ -82,6 +82,10 @@
     - name: Aktualisieren (mit Hänger-Erkennung)
       timeout: "{{ (patch_retry_timeout | default(600)) if (patch_retry | default(false) | bool) else (patch_hang_timeout | default(1800)) }}"
       block:
+        - name: Merken, was vor dem Update läuft
+          ansible.builtin.include_tasks: ../tasks/services_before.yml
+          when: services_check | default(true) | bool and not ansible_check_mode
+
         # ---------------- Debian / Ubuntu ----------------
         - name: "[Debian] Paketquellen aktualisieren"
           ansible.builtin.apt:
@@ -243,6 +247,10 @@
         - (_guest_needs_reboot | bool)
         - not (reboot_allowed | bool)
 
+    - name: Läuft wieder alles wie vor dem Update?
+      ansible.builtin.include_tasks: ../tasks/services_after.yml
+      when: not ansible_check_mode
+
     - name: Funktionsprüfung
       ansible.builtin.include_tasks: ../tasks/health_check.yml
 
@@ -255,7 +263,7 @@
         patch_result: >-
           {{ inventory_hostname }}: {{ pending_count }} Pakete,
           Sicherung={{ pre_update_snapshot | default('-') }},
-          Reboot={{ 'ja' if ((_guest_needs_reboot | bool) and reboot_allowed | bool) else ('AUSSTEHEND' if (_guest_needs_reboot | bool) else 'nein') }}
+          Reboot={{ 'ja' if ((_guest_needs_reboot | bool) and reboot_allowed | bool) else ('AUSSTEHEND' if (_guest_needs_reboot | bool) else 'nein') }}{{ (', LÄUFT NICHT MEHR: ' ~ service_check.missing | join(', ')) if service_check.missing | default([]) | length > 0 else '' }}
         patch_data:
           packages: "{{ pending_count | int }}"
           snapshot: "{{ pre_update_snapshot | default('') }}"
@@ -326,6 +334,10 @@
       # Windows-Updates dauern länger als apt -> eigenes Limit (Standard 90 Min.)
       timeout: "{{ (patch_retry_timeout | default(600)) if (patch_retry | default(false) | bool) else (win_hang_timeout | default(5400)) }}"
       block:
+        - name: Merken, was vor dem Update läuft
+          ansible.builtin.include_tasks: ../tasks/services_before.yml
+          when: services_check | default(true) | bool and not ansible_check_mode
+
         - name: "[Windows] Ausstehende Updates suchen"
           ansible.windows.win_updates:
             state: searched
@@ -439,6 +451,10 @@
         msg: "{{ inventory_hostname }} benötigt einen Neustart (reboot_allowed=false) – manuell einplanen!"
       when: _guest_needs_reboot | bool
 
+    - name: Läuft wieder alles wie vor dem Update?
+      ansible.builtin.include_tasks: ../tasks/services_after.yml
+      when: not ansible_check_mode
+
     - name: Funktionsprüfung
       ansible.builtin.include_tasks: ../tasks/health_check_windows.yml
 
@@ -448,7 +464,7 @@
         patch_result: >-
           {{ inventory_hostname }}: {{ pending_count }} Windows-Updates,
           Sicherung={{ pre_update_snapshot | default('-') }},
-          Reboot={{ 'ja' if (_win_rebooted | bool) else ('AUSSTEHEND' if (_guest_needs_reboot | bool) else 'nein') }}
+          Reboot={{ 'ja' if (_win_rebooted | bool) else ('AUSSTEHEND' if (_guest_needs_reboot | bool) else 'nein') }}{{ (', LÄUFT NICHT MEHR: ' ~ service_check.missing | join(', ')) if service_check.missing | default([]) | length > 0 else '' }}
 
     - name: Daten für Panel/Statistik
       ansible.builtin.set_fact:

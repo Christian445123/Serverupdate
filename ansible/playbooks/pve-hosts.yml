@@ -65,6 +65,10 @@
       changed_when: false
       failed_when: _vzdump_running.rc == 0
 
+    - name: Merken, was vor dem Update läuft
+      ansible.builtin.include_tasks: ../tasks/services_before.yml
+      when: services_check | default(true) | bool and not ansible_check_mode
+
     - name: Wartungsmodus aktivieren (HA-Gäste werden migriert, nicht auf dem Control-Node)
       ansible.builtin.command: ha-manager crm-command node-maintenance enable {{ pve_nodename }}
       when:
@@ -146,6 +150,25 @@
         - not (is_control_node | default(false) | bool)
       changed_when: true
 
+    - name: Läuft wieder alles wie vor dem Update (Dienste, VMs, LXCs)?
+      ansible.builtin.include_tasks: ../tasks/services_after.yml
+      vars:
+        services_check_wait: 600          # Gäste starten nach dem Host-Neustart nacheinander
+      when:
+        - not ansible_check_mode
+        - not (is_control_node | default(false) | bool and _needs_reboot | bool)
+
+    - name: Control-Node – Vergleich nach dem geplanten Neustart nachholen (ansible-patch-services.timer)
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../scripts/svccheck.py", defer, "{{ inventory_hostname }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when:
+        - not ansible_check_mode
+        - _svc_before | default([]) | length > 0
+        - is_control_node | default(false) | bool and _needs_reboot | bool
+
     - name: PVE-Version nachher
       ansible.builtin.command: pveversion
       register: _pve_after
@@ -157,7 +180,7 @@
           {{ inventory_hostname }}: {{ _pve_before.stdout }} -> {{ _pve_after.stdout }},
           Reboot={{ ('in ' ~ pve_control_node_reboot_delay_min ~ ' min geplant')
                     if (_needs_reboot | bool and is_control_node | default(false) | bool)
-                    else ('ja' if _needs_reboot | bool else 'nein') }}
+                    else ('ja' if _needs_reboot | bool else 'nein') }}{{ (', LÄUFT NICHT MEHR: ' ~ service_check.missing | join(', ')) if service_check.missing | default([]) | length > 0 else '' }}
         patch_data:
           packages: "{{ (_apt.stdout_lines | default([]) | select('match', '^(Setting up|Entpacken|Unpacking) ') | list | length) }}"
           pve_version_before: "{{ _pve_before.stdout }}"

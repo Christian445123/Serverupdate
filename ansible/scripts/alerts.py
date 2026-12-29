@@ -114,12 +114,21 @@ def run(dry=False):
     v = read_json(os.path.join(STATUS, "vulns.json"), {})
     certs = read_json(os.path.join(STATUS, "certs.json"), {})
     seen = read_json(STATE, {})
+    mails = seen.pop("_mail", [])       # kam als Push an, aber nicht per E-Mail: E-Mail nachholen
     on = s.get("alert_on") or "kritisch"
     vul = vuln_findings(v, on == "kev") if on != "off" else {}
     warn = {**disk_findings(v, int(s.get("disk_warn_pct") or 0), seen), **cert_findings(certs, int(s.get("cert_warn_days") or 0))}
     now = datetime.datetime.now().isoformat(timespec="seconds")
     state = {k: t for k, t in seen.items() if k in vul or k in warn or still_unknown(k, v, certs)}
     failed = False
+    retry, mails = (mails, []) if not dry else ([], mails)
+    for m in retry:
+        try:
+            notify.send_to("email", m["subject"], m["body"], s=s, typ="failure")
+        except (RuntimeError, OSError) as e:
+            failed = True
+            mails.append(m)
+            print(f"[alerts] E-Mail weiter nicht zustellbar: {e}", file=sys.stderr)
     for kind, found in (("vuln", vul), ("warn", warn)):
         new = {k: x for k, x in found.items() if k not in seen}
         if not new:
@@ -140,6 +149,10 @@ def run(dry=False):
                 r = notify.critical(subject, body, s=s)
                 if not (r["push"] or r["email"]):
                     raise RuntimeError("; ".join(r["errors"]) or "kein Meldeweg eingerichtet (E-Mail oder Push)")
+                if r["email"] is False:
+                    failed = True
+                    mails.append({"subject": "KRITISCH: " + subject, "body": f"(Meldung vom {now.replace('T', ' ')}, E-Mail ging zuerst nicht)\n\n{body}"})
+                    print("[alerts] E-Mail nicht zugestellt, neuer Versuch bei der nächsten Prüfung:", "; ".join(r["errors"]), file=sys.stderr)
             else:
                 notify.send_to("all", subject, body, s=s, typ="warning")
             state.update(dict.fromkeys(new, now))
@@ -147,6 +160,8 @@ def run(dry=False):
             failed = True
             print(f"[alerts] Senden fehlgeschlagen: {e}", file=sys.stderr)
     if not dry:
+        if mails:
+            state["_mail"] = mails[-10:]
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         with open(STATE + ".tmp", "w") as f:
             json.dump(state, f, indent=1, ensure_ascii=False)

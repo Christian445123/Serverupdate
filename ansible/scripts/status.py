@@ -105,6 +105,7 @@ def main():
         "ok": sum(1 for l in lasts if l.get("status") == "ok"),
         "error": sum(1 for l in lasts if l.get("status") == "error"),
         "reboot_pending": sum(1 for l in lasts if l.get("reboot") == "pending"),
+        "services_missing": sum(1 for l in lasts if (l.get("services") or {}).get("missing")),
         "never_patched": sum(1 for s in servers if not s["last"]),
         "manual": sum(1 for s in servers if s["mode"] == "manual"),
         "key_missing": sum(1 for s in servers if not s["key_ok"]),

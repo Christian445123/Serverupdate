@@ -63,6 +63,10 @@ ansible-patch.timer (alle 5 Min.) → scheduler.py: ist eine Welle fällig?
 
 War die VM zum Termin aus, wird bis zu 60 Minuten später nachgeholt. Jede Welle läuft pro Termin genau einmal.
 
+### 5.0 Vorher/Nachher-Vergleich (alle Systeme)
+
+Als erster Schritt wird gespeichert, was läuft (`status/.services/<server>.json`, nur im Panel sichtbar). Nach Update und Neustart muss alles davon wieder laufen, sonst geht eine kritische Meldung per Push und E-Mail raus. Der Lauf geht weiter, ein Rollback bleibt eine bewusste Entscheidung. Nicht verglichen werden Dinge, die von selbst kommen und gehen (Sitzungen, Timer-Aufträge, Dienste auf Abruf, zufällige Ports).
+
 ### 5.1 Gäste (Welle 1–3) – pro System
 
 1. `apt update`, ausstehende Pakete zählen. Keine Updates: kein Snapshot, kein Neustart.

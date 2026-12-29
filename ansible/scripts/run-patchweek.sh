@@ -30,6 +30,7 @@
 #     run-patchweek.sh --reboot web01   # einen Server neu starten
 #     run-patchweek.sh --rollback web01 [preupd_…]  # Gast auf Snapshot zurücksetzen
 #     run-patchweek.sh --snapshots   # Pre-Update-Snapshots einlesen (status/snapshots.json)
+#     run-patchweek.sh --services-check web01  # läuft wieder alles wie vor dem letzten Update?
 #     run-patchweek.sh --stop        # laufenden Patch sanft abbrechen (nach dem aktuellen Server)
 #     run-patchweek.sh --kill        # laufenden Patch SOFORT abbrechen (auch mitten im Update)
 #     run-patchweek.sh --doctor      # Vorab-Prüfung: Dienste, Speicher, Server erreichbar?
@@ -72,6 +73,8 @@ while [[ $# -gt 0 ]]; do
     --reboot)  ACTION=reboot; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
     --rollback) ACTION=rollback; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2
                if [[ -n "${1:-}" && "${1:0:1}" != "-" ]]; then SNAP="$1"; name_ok "$SNAP"; shift; fi ;;
+    --services-check) ACTION=services; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
+    --services-deferred) ACTION=services_deferred; shift ;;
     --snapshots) ACTION=snapshots; shift ;;
     --kill)    exec python3 -I "${ANSIBLE_DIR}/scripts/killrun.py" ;;
     --stop)    if [[ -f "${ANSIBLE_DIR}/status/current.json" ]]; then touch "$STOP_FILE"
@@ -85,11 +88,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Vergleich nach dem Neustart des Proxmox-Hosts der Ansible-VM: meist ist nichts offen
+if [[ $ACTION == services_deferred ]]; then
+  LIMIT="$(python3 -I "${ANSIBLE_DIR}/scripts/svccheck.py" deferred)"
+  [[ -n "$LIMIT" ]] || exit 0
+fi
+
 # Nur eine Instanz gleichzeitig (vor dem Log, damit abgewiesene Starts keine Logdatei anlegen)
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
   # Schwachstellen-Prüfung nach Zeitplan: während eines Patch-Laufs einfach auslassen
   [[ $ACTION == vulns ]] && { echo "Es läuft gerade ein Patch-Lauf – Prüfung ausgelassen."; exit 0; }
+  [[ $ACTION == services_deferred ]] && { echo "Es läuft gerade ein Patch-Lauf – Vergleich folgt später."; exit 0; }
   echo "Es läuft bereits ein Patch-Lauf."; exit 1
 fi
 rm -f "$STOP_FILE"   # alte Abbruch-Anforderung verwerfen
@@ -197,6 +207,20 @@ if [[ $ACTION == reboot ]]; then
   set_current "Neustart ${LIMIT}" 1
   RC=0; ansible-playbook playbooks/reboot.yml -e "target=${LIMIT}" $CHECK || RC=$?
   record_run "Neustart (${LIMIT})" $RC; exit $RC
+fi
+if [[ $ACTION == services ]]; then
+  set_current "Dienste vergleichen ${LIMIT}" 1
+  RC=0; ansible-playbook playbooks/services-check.yml -e "target=${LIMIT}" || RC=$?
+  python3 -I "${ANSIBLE_DIR}/scripts/status.py" || true
+  exit $RC
+fi
+if [[ $ACTION == services_deferred ]]; then
+  set_current "Dienste vergleichen nach Neustart ${LIMIT}" 1
+  RC=0; ansible-playbook playbooks/services-check.yml -e "target=${LIMIT}" -e services_check_deferred=true || RC=$?
+  OPEN="$(python3 -I "${ANSIBLE_DIR}/scripts/svccheck.py" deferred)"
+  if [[ $RC -eq 0 && "$OPEN" == "$LIMIT" ]]; then exit 0; fi      # Neustart steht noch aus
+  [[ $RC -ne 0 ]] && python3 -I "${ANSIBLE_DIR}/scripts/svccheck.py" undefer "$LIMIT"   # nicht alle 15 Min. neu melden
+  record_run "Dienste-Vergleich nach Neustart (${LIMIT})" $RC; exit $RC
 fi
 if [[ $ACTION == rollback ]]; then
   set_current "Rollback ${LIMIT}" 1

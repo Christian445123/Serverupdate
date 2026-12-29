@@ -23,6 +23,7 @@
         'check_mode': ansible_check_mode,
         'status': ('skipped' if hostvars[item].patch_data.skipped | default(false) else 'ok') if hostvars[item].patch_data is defined else 'error',
         'message': hostvars[item].patch_result | default('FEHLER oder nicht erreicht – Log prüfen'),
+        'services': hostvars[item].service_check | default({'checked': false}),
       } | combine(hostvars[item].patch_data | default({})) | to_nice_json }}
   loop: "{{ _targets }}"
   delegate_to: localhost

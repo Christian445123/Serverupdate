@@ -1,0 +1,49 @@
+---
+# =====================================================================
+#  Vergleich „läuft wieder alles wie vor dem letzten Update?“ einzeln ausführen
+#    -e target=web01                         Panel „Erneut prüfen“ (ohne Meldung)
+#    -e target=pve2 -e services_check_deferred=true
+#         nach dem zeitversetzten Neustart des Proxmox-Hosts, auf dem die Ansible-VM
+#         selbst läuft (ansible-patch-services.timer, mit kritischer Meldung)
+# =====================================================================
+- name: Dienste mit dem Stand vor dem Update vergleichen
+  hosts: "{{ target }}"
+  gather_facts: false
+  become: "{{ guest_become | default(false) }}"
+  tasks:
+    - name: Gespeicherten Stand lesen
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../scripts/svccheck.py", baseline, "{{ inventory_hostname }}",
+               --ignore, "{{ services_check_ignore | default([]) | to_json }}"]
+      register: _svc_base
+      delegate_to: localhost
+      become: false
+      vars: {ansible_shell_type: sh}
+      changed_when: false
+
+    - name: Vergleichsliste
+      ansible.builtin.set_fact:
+        _svc_before: "{{ (_svc_base.stdout | from_json).before }}"
+
+    - name: Stand vorhanden?
+      ansible.builtin.assert:
+        that: _svc_before | length > 0
+        fail_msg: "Für {{ inventory_hostname }} ist noch kein Stand gespeichert (kommt mit dem nächsten Update)."
+
+    - name: Schon neu gestartet?
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      register: _boot
+      changed_when: false
+      when: services_check_deferred | default(false) | bool
+
+    - name: Geplanter Neustart steht noch aus – später noch einmal
+      ansible.builtin.meta: end_host
+      when:
+        - services_check_deferred | default(false) | bool
+        - _boot.stdout | trim == (_svc_base.stdout | from_json).boot_id
+
+    - name: Vergleichen
+      ansible.builtin.include_tasks: ../tasks/services_after.yml
+      vars:
+        services_check_notify: "{{ services_check_deferred | default(false) | bool }}"
+        services_check_wait: "{{ 600 if (services_check_deferred | default(false) | bool) else 0 }}"
