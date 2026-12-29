@@ -1,0 +1,8 @@
+[Unit]
+OnFailure=ansible-patch-failure@%n.service
+Description=Proxmox Patch-Management: ausstehende Updates und Schwachstellen prüfen (CVE, KEV, Greenbone)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ansible-patch/scripts/run-patchweek.sh --vulns

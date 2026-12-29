@@ -8,7 +8,9 @@ set -euo pipefail
 A="${ANSIBLE_DIR:-/opt/ansible-patch}"
 DIR=/var/backups/ansible-patch
 KEEP=8
-FILES=("$A/settings.json" "$A/schedule.json" "$A/hostopts.json" "$A/inventory/hosts.yml" "$A/inventory/external.yml"
+FILES=("$A/settings.json" "$A/schedule.json" "$A/hostopts.json" "$A/servers.json" "$A/external.json" "$A/rules.json" "$A/discover.conf"
+       "$A/inventory/hosts.yml" "$A/inventory/external.yml"
+       "$A/inventory/group_vars/all.yml" "$A/inventory/group_vars/windows.yml"
        "$A/status/history.jsonl" /opt/ansible-ui/.env /root/.ssh/id_ed25519 /root/.ssh/id_ed25519.pub)
 
 case "${1:-}" in

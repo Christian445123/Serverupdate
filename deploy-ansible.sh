@@ -80,6 +80,27 @@ fi
 # ---------------------------------------------------------------------
 # 2) Dateien übertragen
 # ---------------------------------------------------------------------
+# Ansible-Image bauen; $1 = Ordner mit Dockerfile. Bei einem Fehler steht die Ursache im Protokoll.
+# --network host: gleiche Netzwerk-/DNS-Einstellungen wie die VM selbst.
+BUILD_IMAGE='build_image() {
+  L="$(mktemp)"
+  if BUILDKIT_PROGRESS=plain docker build --network host --pull -t ansible-patch:latest "$1" >"$L" 2>&1 \
+     || { echo "  Erster Versuch fehlgeschlagen, neuer Versuch in 10 s ..."; sleep 10
+          BUILDKIT_PROGRESS=plain docker build --network host -t ansible-patch:latest "$1" >"$L" 2>&1; }; then
+    rm -f "$L"; return 0
+  fi
+  echo "  FEHLER beim Bauen des Ansible-Images. Letzte Zeilen:"; tail -n 40 "$L" | sed "s/^/    /"; rm -f "$L"; return 1
+}'
+# Bestehende VM: erst das neue Image bauen, dann Dateien ersetzen. Schlägt der Bau fehl,
+# bleibt die VM komplett auf dem alten Stand.
+PREBUILT=0
+if [[ $LOCAL -eq 1 && $DRY_RUN -eq 0 && -f "$TARGET_DIR/VERSION" ]] && docker info >/dev/null 2>&1; then
+  log "Baue zuerst das neue Ansible-Image ..."
+  bash -c "$BUILD_IMAGE"$'\n''build_image "$1"' _ "$SRC_DIR/docker" \
+    || die "Ansible-Image konnte nicht gebaut werden – es wurde nichts geändert."
+  PREBUILT=1
+fi
+
 log "Übertrage Ansible-Dateien nach ${TARGET_DIR} ..."
 run_remote "mkdir -p '${TARGET_DIR}' /var/log/ansible-patch"
 
@@ -88,6 +109,7 @@ INV_EXCLUDE=()
 if [[ $DRY_RUN -eq 0 ]] && run_remote "test -f '${TARGET_DIR}/inventory/hosts.yml'" 2>/dev/null; then
   warn "Inventar existiert bereits auf dem Ziel – wird nicht überschrieben."
   INV_EXCLUDE=(--exclude 'inventory/hosts.yml' --exclude 'inventory/group_vars/all.yml')
+  run_remote "test -f '${TARGET_DIR}/inventory/group_vars/windows.yml'" 2>/dev/null && INV_EXCLUDE+=(--exclude 'inventory/group_vars/windows.yml')
 fi
 
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -96,10 +118,12 @@ elif [[ $LOCAL -eq 1 ]]; then
   if [[ "$(realpath "$SRC_DIR")" != "$(realpath -m "$TARGET_DIR")" ]]; then
     # Vorhandenes Inventar/Einstellungen sichern, alles andere aktualisieren
     KEEP="$(mktemp -d)"
-    for f in inventory/hosts.yml inventory/group_vars/all.yml; do
+    for f in inventory/hosts.yml inventory/group_vars/all.yml inventory/group_vars/windows.yml; do
       [[ -f "$TARGET_DIR/$f" ]] && { mkdir -p "$KEEP/$(dirname "$f")"; cp -p "$TARGET_DIR/$f" "$KEEP/$f"; }
     done
-    cp -r "$SRC_DIR"/. "$TARGET_DIR"/
+    # --remove-destination: neue Datei statt Überschreiben – das gerade laufende alte
+    # selfupdate.sh liest sonst mitten im Lauf aus der neuen Datei weiter
+    cp -r --remove-destination "$SRC_DIR"/. "$TARGET_DIR"/
     cp -rp "$KEEP"/. "$TARGET_DIR"/ 2>/dev/null || true
     rm -rf "$KEEP"
   fi
@@ -117,7 +141,7 @@ fi
 # ---------------------------------------------------------------------
 # 3) Pakete installieren + einrichten
 # ---------------------------------------------------------------------
-log "Installiere Docker und baue den Ansible-Container ..."
+log "Richte Docker, Ansible-Container und Dienste ein ..."
 run_remote "$(cat <<EOF
 set -e
 # Nie während eines laufenden Patch-Laufs aktualisieren (Docker-Neustart würde ihn abbrechen)
@@ -151,7 +175,8 @@ chmod 755 '${TARGET_DIR}'   # Semaphore-Container (uid 1001) muss lesen können
 mkdir -p '${TARGET_DIR}'/status/hosts && chmod 755 '${TARGET_DIR}'/status
 chmod +x '${TARGET_DIR}'/scripts/*.sh '${TARGET_DIR}'/docker/*.sh
 
-docker build -q --pull -t ansible-patch:latest '${TARGET_DIR}'/docker
+${BUILD_IMAGE}
+[ '${PREBUILT}' = 1 ] || build_image '${TARGET_DIR}'/docker
 for c in ansible ansible-playbook ansible-inventory ansible-galaxy; do
   ln -sf '${TARGET_DIR}'/docker/ansible-docker.sh /usr/local/bin/\$c
 done
@@ -174,7 +199,7 @@ install -m 644 '${TARGET_DIR}'/systemd/ansible-patch*.service /etc/systemd/syste
 install -m 644 '${TARGET_DIR}'/systemd/ansible-patch*.timer   /etc/systemd/system/
 sed -i "s|/opt/ansible-patch|${TARGET_DIR}|g" /etc/systemd/system/ansible-patch*.service
 systemctl daemon-reload
-systemctl enable --now ansible-patch-status.timer >/dev/null 2>&1 || true
+systemctl enable --now ansible-patch-status.timer ansible-patch-vulns.timer >/dev/null 2>&1 || true
 systemctl enable ansible-patch-web.service >/dev/null 2>&1 && systemctl restart ansible-patch-web.service || true
 
 # ---- Web-Passwort + Status-API für Dashboards ----
@@ -233,7 +258,7 @@ else
   echo "  WARNUNG: fail2ban-Konfiguration fehlerhaft:"; fail2ban-client -t 2>&1 | tail -5
 fi
 # Zeitpläne: Dienstag 22:00 Patchen, Sonntag 03:00 Snapshots aufräumen
-systemctl enable --now ansible-patch.timer ansible-patch-cleanup.timer ansible-patch-backup.timer>/dev/null 2>&1 || true
+systemctl enable --now ansible-patch.timer ansible-patch-cleanup.timer ansible-patch-backup.timer >/dev/null 2>&1 || true
 python3 -I '${TARGET_DIR}'/scripts/status.py || true
 cd '${TARGET_DIR}'
 

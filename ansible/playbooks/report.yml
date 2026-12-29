@@ -4,7 +4,7 @@
 #  Aufruf:  ansible-playbook playbooks/report.yml [-l patch_week_3]
 # =====================================================================
 - name: Ausstehende Updates ermitteln
-  hosts: patch_week_1:patch_week_2:patch_week_3:patch_manual:pve_nodes
+  hosts: patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual:pve_nodes:!windows
   gather_facts: false
   become: "{{ guest_become | default(false) }}"
 
@@ -29,3 +29,21 @@
         msg: >-
           {{ (_upg.stdout_lines | select('search', '/') | list | length) }} Updates,
           Reboot ausstehend: {{ _rr.stat.exists }}
+
+- name: Ausstehende Windows-Updates ermitteln
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Windows-Updates suchen
+      ansible.windows.win_updates:
+        state: searched
+        category_names: "{{ win_update_categories }}"
+        skip_optional: true
+      register: _wu
+      check_mode: false
+
+    - name: Ergebnis
+      ansible.builtin.debug:
+        msg: >-
+          {{ _wu.found_update_count | default(0) }} Windows-Updates:
+          {{ _wu.updates | default({}) | dict2items | map(attribute='value.title') | join(' | ') }}

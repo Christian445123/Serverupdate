@@ -71,12 +71,13 @@ def main():
         hosts = (groups.get(grp) or {}).get("hosts") or {}
         for name, hv in hosts.items():
             hv = hv or {}
-            st = settings.get(str(hv.get("vmid")), {})
+            st = (settings.get(f"{hv.get('pve_node')}:{hv.get('vmid')}") or settings.get(str(hv.get("vmid")), {}))
             last = read_json(os.path.join(STATUS, "hosts", f"{name}.json"), None)
             servers.append({
                 "name": name,
                 "ip": hv.get("ansible_host"),
                 "type": "proxmox" if grp == "pve_nodes" else ("extern" if hv.get("external_server") else hv.get("guest_type")),
+                "os": "windows" if name in ((groups.get("windows") or {}).get("hosts") or {}) else "linux",
                 "vmid": hv.get("vmid"),
                 "node": hv.get("pve_node") or hv.get("pve_nodename"),
                 "mode": mode,
@@ -115,7 +116,7 @@ def main():
     except OSError:
         version = None
     data = {"generated": datetime.datetime.now().isoformat(timespec="seconds"), "version": version,
-            "summary": summary, "next_runs": next_runs, "web": setup.web_conf(), "last_runs": runs, "servers": servers}
+            "summary": summary, "vulns": vulns_summary(), "next_runs": next_runs, "web": setup.web_conf(), "last_runs": runs, "servers": servers}
     os.makedirs(STATUS, exist_ok=True)
     tmp = os.path.join(STATUS, ".status.json.tmp")
     with open(tmp, "w") as f:
@@ -123,6 +124,18 @@ def main():
     os.chmod(tmp, 0o644)
     os.replace(tmp, os.path.join(STATUS, "status.json"))
     trim_history()
+
+
+def vulns_summary():
+    """Kurzfassung aus status/vulns.json (Schwachstellen-Prüfung) für Dashboards."""
+    v = read_json(os.path.join(STATUS, "vulns.json"), {}) or {}
+    if not v.get("generated"):
+        return None
+    out = dict(v.get("summary", {}), generated=v["generated"])
+    out["hosts"] = {h.get("name"): {"pending": h.get("pending"), "security": h.get("security"), "worst": h.get("worst"),
+                                    "kev": len(h.get("kev") or []),
+                                    "greenbone_max": (h.get("greenbone") or {}).get("max")} for h in v.get("hosts", [])}
+    return out
 
 
 def trim_history(keep=5000):

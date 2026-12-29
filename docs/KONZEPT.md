@@ -44,7 +44,7 @@ Ein System kommt in genau eine Gruppe:
 
 ## 4. Einrichtung
 
-1. **Erkennung:** Vor jedem Lauf liest die VM alle laufenden Linux-VMs und -LXCs aus den Proxmox-Hosts. Windows, Vorlagen und gestoppte Systeme werden ausgelassen.
+1. **Erkennung:** Vor jedem Lauf liest die VM alle laufenden Linux-VMs, -LXCs und Windows-VMs aus den Proxmox-Hosts. Vorlagen und gestoppte Systeme werden ausgelassen. Windows-VMs kommen zusätzlich in die Gruppe `windows`.
 2. **Assistent `setup-servers`:** pro neuem Server einmal Update-Modus (Welle 1/2/3, Webserver 1/2/3, manuell, nie) und SSH-Benutzer. Andere Benutzer als `root` bekommen `sudo` ohne Passwort.
 3. **SSH-Key:** wird ohne Passwort über Proxmox eingetragen (LXC: `pct exec`, VM: QEMU-Guest-Agent). Nur wenn das nicht geht, einmalig per Passwort. Passwörter werden nie gespeichert.
 4. **Neue Server** landen automatisch im Modus „nur manuell“, bis sie eingerichtet sind.
@@ -72,6 +72,17 @@ War die VM zum Termin aus, wird bis zu 60 Minuten später nachgeholt. Jede Welle
 5. Neustart, wenn `/var/run/reboot-required` existiert und der Neustart erlaubt ist.
 6. **Funktionsprüfung:** Dienste laufen, HTTP-Checks antworten, keine fehlgeschlagenen systemd-Units.
 7. Fehler: die Welle stoppt (`max_fail_percentage: 0`) und es wird gemeldet.
+
+### 5.1a Windows-Server (Welle 1–3) – pro System
+
+Läuft in derselben Welle direkt nach den Linux-Gästen (eigener Play in `patch-week.yml`).
+
+1. Verbindung per OpenSSH (Key der Ansible-VM, PowerShell), Updates suchen (`win_updates`, Kategorien aus `group_vars/windows.yml`, gesperrte KB-Nummern auslassen).
+2. **Snapshot** wie bei Linux (nur Proxmox-VMs, nur wenn Updates anstehen).
+3. Updates installieren; Windows startet bei Bedarf neu und macht danach weiter (`reboot_allowed: false` → nur Meldung „Neustart ausstehend“).
+4. Ausstehender Neustart von früher wird erkannt und nachgeholt.
+5. **Funktionsprüfung:** Dienste aus `health_check_services` laufen, HTTP-Checks, Warnung bei gestoppten Auto-Diensten.
+6. Hänger-Erkennung mit eigenem Limit (`win_hang_timeout`, 90 Min. pro Schritt), danach gleicher zweiter Versuch wie bei Linux.
 
 ### 5.2 Proxmox-Hosts (Welle 4) – strikt nacheinander
 
@@ -136,6 +147,19 @@ Danach das schuldige Paket mit `apt-mark hold` sperren und die Ursache klären.
 - Die Aktualisierung hält dieselbe Sperre wie ein Patch-Lauf: Es läuft nie beides gleichzeitig.
 - Einstellungen, Zeitplan, Inventar, Server-Optionen und Verlauf werden nicht angefasst. Eine Sicherung lässt sich per Klick wiederherstellen.
 
+## 11a. Updates und Schwachstellen
+
+Täglich 06:15 (und auf Knopfdruck) werden die ausstehenden Updates aller Server gesammelt, ohne etwas zu installieren. Danach werden sie bewertet:
+
+| Einstufung | Regel |
+|---|---|
+| kritisch | in CISA KEV oder von Microsoft als ausgenutzt gemeldet, CVSS ≥ 9, Microsoft „Critical“ |
+| hoch | CVSS ≥ 7, Microsoft „Important“, Ubuntu/RHEL „high/important“ |
+| mittel / niedrig | CVSS ≥ 4 bzw. darunter |
+| Sicherheit | Sicherheitsupdate ohne bekannte Einstufung |
+
+Greenbone-Befunde (letzter Bericht je Aufgabe, QoD ≥ 70) werden daneben angezeigt. Bei kritischen Funden ist der empfohlene Weg ein außerplanmäßiger Lauf für den betroffenen Server („Jetzt updaten“) statt auf die nächste Welle zu warten.
+
 ## 12. Sonderfälle
 
 | Fall | Vorgehen |
@@ -146,7 +170,7 @@ Danach das schuldige Paket mit `apt-mark hold` sperren und die Ursache klären.
 | Fehlgeschlagener Lauf | Ursache beheben, Welle gezielt nachholen: `patchweek --week N` |
 | apt-Pin erzwingt „Downgrade“ | betroffenes Paket mit `apt-mark hold` sperren |
 | Proxmox-Major-Upgrade (z. B. 8 → 9) | **nicht** automatisiert, eigenes Vorhaben nach offizieller Anleitung |
-| Windows-Server | nicht abgedeckt |
+| Windows-Server | Gruppe `windows`, OpenSSH ab Server 2019, siehe 5.1a. Server 2016 und WinRM nicht abgedeckt |
 
 ## 13. Sicherheit
 

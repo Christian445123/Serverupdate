@@ -3,19 +3,32 @@
 #  Einen Server neu starten (z. B. bei "Neustart offen")
 #  Aufruf:  ansible-playbook playbooks/reboot.yml -e target=web01
 #  Proxmox-Hosts werden hier NICHT neu gestartet (dafür Welle 4).
+#  Linux: ansible.builtin.reboot, Windows: ansible.windows.win_reboot
 # =====================================================================
 - name: Server neu starten
   hosts: "{{ target }}:!pve_nodes"
   gather_facts: false
   become: "{{ guest_become | default(false) }}"
   tasks:
-    - name: Neustart
+    - name: Neustart (Linux)
       ansible.builtin.reboot:
         reboot_timeout: "{{ reboot_timeout | default(900) }}"
         msg: "Neustart über das Patch-Panel"
+      when: "'windows' not in group_names"
 
-    - name: Gesundheitsprüfung
+    - name: Gesundheitsprüfung (Linux)
       ansible.builtin.include_tasks: ../tasks/health_check.yml
+      when: "'windows' not in group_names"
+
+    - name: Neustart (Windows)
+      ansible.windows.win_reboot:
+        reboot_timeout: "{{ win_reboot_timeout | default(3600) }}"
+        msg: "Neustart über das Patch-Panel"
+      when: "'windows' in group_names"
+
+    - name: Gesundheitsprüfung (Windows)
+      ansible.builtin.include_tasks: ../tasks/health_check_windows.yml
+      when: "'windows' in group_names"
 
     - name: Status "Neustart offen" zurücksetzen
       ansible.builtin.shell: |
@@ -29,6 +42,7 @@
             json.dump(d, open(p, "w"), indent=2)
         PY
       delegate_to: localhost
+      vars: {ansible_shell_type: sh}
       become: false
       changed_when: false
       when: not ansible_check_mode

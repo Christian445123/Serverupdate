@@ -16,10 +16,12 @@ jobs:
         run: |
           for f in *.sh installer/*.sh ansible/scripts/*.sh ansible/docker/*.sh; do bash -n "$f"; done
       - name: Python kompilieren
-        run: python -m py_compile ansible/scripts/*.py
+        run: python -m py_compile ansible/scripts/*.py ansible/scripts/remote/*.py
       - name: Ansible-Syntax
         run: |
           pip install "ansible-core>=2.18,<2.19"
+          D=~/.ansible/collections/ansible_collections/ansible/windows; mkdir -p "$D"
+          curl -fsSL https://codeload.github.com/ansible-collections/ansible.windows/tar.gz/refs/tags/2.8.0 | tar -xz -C "$D" --strip-components=1
           cd ansible
           for p in playbooks/*.yml; do ansible-playbook -i inventory/hosts.yml --syntax-check -e patch_week=1 -e target=example "$p"; done
       - name: Installer bauen

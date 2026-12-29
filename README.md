@@ -1,6 +1,6 @@
 # Proxmox Patch-Management mit Ansible
 
-Automatische, geplante Linux-Updates für deine Proxmox-Umgebung: VMs, LXC-Container, Docker-Compose-Projekte, externe Server (VPS) und die Proxmox-Hosts selbst. Mit Snapshot vor jedem Update, Rollback per Klick, Web-Panel, Kalender, Live-Ansicht und Benachrichtigung per E-Mail, Discord, Telegram und mehr.
+Automatische, geplante Updates für deine Proxmox-Umgebung: Linux-VMs, LXC-Container, Windows-Server, Docker-Compose-Projekte, externe Server (VPS) und die Proxmox-Hosts selbst. Mit Snapshot vor jedem Update, Rollback per Klick, Web-Panel, Kalender, Live-Ansicht und Benachrichtigung per E-Mail, Discord, Telegram und mehr.
 
 Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und richtet alles automatisch ein. Auf dem Proxmox-Host selbst wird **nichts installiert**.
 
@@ -9,7 +9,10 @@ Ein einziges Skript auf dem Proxmox-Host legt eine eigene **Ansible-VM** an und 
 ## Funktionen
 
 - **Eine VM, ein Skript:** `install-ansible-proxmox.sh` lädt ein Debian-Cloud-Image, erstellt die VM `ansible01`, installiert Docker, Ansible (als Container), Panel, Apprise und fail2ban.
-- **Automatische Server-Erkennung:** Alle laufenden Linux-VMs und -LXCs werden aus Proxmox gelesen (auch mehrere Hosts). Windows, Vorlagen und gestoppte Systeme werden ausgelassen.
+- **Automatische Server-Erkennung:** Alle laufenden Linux-VMs, -LXCs und Windows-VMs werden aus Proxmox gelesen (auch mehrere Hosts). Vorlagen und gestoppte Systeme werden ausgelassen.
+- **Updates & Schwachstellen:** pro Server die ausstehenden Updates mit CVEs, CVSS und Einstufung; aktiv ausgenutzte Lücken (CISA KEV, Microsoft) werden als kritisch markiert. Täglich 06:15 neu.
+- **Greenbone/OpenVAS:** Scan-Ergebnisse je Server im Panel, Server-Liste als Ziel an Greenbone übergeben, Scan starten.
+- **Windows-Server** (2019/2022/2025): Windows-Updates über OpenSSH mit Key, vorher Snapshot, Neustart nur wenn nötig, Dienst-Prüfung. Gesperrte Updates per KB-Nummer.
 - **Update-Wellen pro Monat:** Welle 1 Pilot, Welle 2 unkritisch, Welle 3 kritisch, Welle 4 Proxmox-Hosts. Dazu drei Webserver-Abschnitte, die nacheinander laufen.
 - **Pro Server einstellbar:** Welle 1/2/3, Webserver-Abschnitt, nur manuell oder nie. SSH-Benutzer pro Server, Zugang nur per SSH-Key.
 - **Snapshot vor dem Update** (nur Proxmox-Gäste, 7 Tage Aufbewahrung) und **Rollback** aus dem Panel.
@@ -107,7 +110,7 @@ Existiert die VM schon, wird sie nach Rückfrage ersetzt. SSH-Key, Server-Einste
 
 ### Aktualisieren
 
-**Im Panel (ab Version 1.1):** Einstellungen → **System aktualisieren**. Trage dein GitHub-Repository ein (`besitzer/name`, bei privaten Repos zusätzlich ein Token mit Leserecht) und klicke „Nach Updates suchen“ und „Jetzt aktualisieren“. Ohne GitHub kannst du dort auch `install-ansible-proxmox.sh`, ein ZIP des Repositorys oder ein `.tar.gz` hochladen. Vorher wird der Code gesichert (die letzten 5 Sicherungen, „Wiederherstellen“ per Klick). Einstellungen, Zeitplan, Inventar und Verlauf bleiben erhalten.
+**Im Panel (ab Version 1.1):** Einstellungen → **System aktualisieren**. Trage dein GitHub-Repository ein (`besitzer/name`, bei privaten Repos zusätzlich ein Token mit Leserecht) und klicke „Nach Updates suchen“ und „Jetzt aktualisieren“. Ohne GitHub kannst du dort auch `install-ansible-proxmox.sh`, ein ZIP des Repositorys oder ein `.tar.gz` hochladen. Vorher wird der Code gesichert (die letzten 5 Sicherungen, „Wiederherstellen“ per Klick). Einstellungen, Zeitplan, Inventar, feste Wellen und Verlauf bleiben erhalten. Eine ältere Version als die installierte wird nicht eingespielt (Zurück nur über „Wiederherstellen“).
 
 **Auf dem Proxmox-Host:**
 
@@ -130,9 +133,54 @@ patchweek --plan           # Übersicht: wer wird wann wie aktualisiert
 
 Der SSH-Key der Ansible-VM wird zuerst ohne Passwort über Proxmox eingetragen (LXC per `pct exec`, VMs per QEMU-Guest-Agent). Nur wenn das nicht geht, wird einmalig das Passwort des Servers abgefragt. Es wird nicht gespeichert.
 
-Den Update-Modus kannst du auch per Proxmox-Tag setzen: `patch-w1`, `patch-w2`, `patch-w3`, `patch-manual`, `no-patch`, `no-reboot`, `no-docker`. Der Assistent hat Vorrang.
+### Windows-Server
+
+Windows-VMs (OS-Typ „Windows“ in Proxmox) werden automatisch erkannt und in die Gruppe `windows` gelegt. Ansible verbindet sich per **OpenSSH** mit dem Key der Ansible-VM, Benutzer standardmäßig `Administrator`.
+
+- Mit **QEMU-Guest-Agent** in der VM richtet `setup-servers` alles selbst ein: OpenSSH-Server installieren und starten, Firewall-Regel, PowerShell als Standard-Shell, Key in `C:\ProgramData\ssh\administrators_authorized_keys`.
+- Ohne Guest-Agent: OpenSSH-Server in Windows einschalten (Einstellungen → Optionale Features → OpenSSH-Server, oder `Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0`), dann fragt der Assistent einmalig das Passwort ab.
+- Externe Windows-Server: `setup-servers --external`, bei „Betriebssystem“ `w` wählen.
+- Welche Updates installiert werden, steht in `inventory/group_vars/windows.yml` (Standard: Sicherheits-, kritische und Defender-Updates sowie Update-Rollups). Windows Server 2016 hat kein eingebautes OpenSSH und wird nicht unterstützt.
+
+Den Update-Modus kannst du auch per Proxmox-Tag setzen: `patch-w1`, `patch-w2`, `patch-w3`, `patch-manual`, `no-patch`, `no-reboot`, `no-docker`. Der Assistent hat Vorrang, feste Wellen aus `rules.json` haben den höchsten Vorrang.
+
+### Feste Wellen
+
+Für Server, die nie verschoben werden dürfen (z. B. zwei DNS-Server, die nicht gleichzeitig neu starten sollen), gibt es `/opt/ansible-patch/rules.json`. Sie wird beim ersten Lauf aus `rules.default.json` angelegt und bei Updates nicht überschrieben:
+
+```json
+{
+  "fixed": [
+    {"match": "192.168.1.11", "wave": "2", "label": "DNS 2 – vor DNS 1"},
+    {"match": "dns1",         "wave": "3", "label": "DNS 1 – nach DNS 2"}
+  ],
+  "separate": [["192.168.1.11", "dns1"]]
+}
+```
+
+`match` ist der Servername oder die IP. Eine feste Welle hat Vorrang vor Panel, Assistent, Proxmox-Tags und `DEFAULT_WEEK`. Im Panel erscheint sie mit Schloss und lässt sich dort nicht ändern. Landen Server aus `separate` doch in derselben Welle, warnen Panel und `discover-inventory`.
 
 **Externe Server, die nur per Key erreichbar sind:** Lege den vorhandenen privaten Key in der VM ab (z. B. `/home/ansible/meinkey`, Rechte `600`) und gib den Pfad im Assistenten an. PuTTY-Keys (`.ppk`) vorher in PuTTYgen mit „Conversions → Export OpenSSH key“ umwandeln.
+
+## Updates & Schwachstellen
+
+Reiter **Schwachstellen** im Panel oder `patchweek --vulns`:
+
+1. `playbooks/pending.yml` liest auf jedem Server die ausstehenden Updates (apt, dnf, Windows Update). Installiert wird dabei nichts.
+2. `scripts/vulns.py` lädt die aktuellen Listen und ordnet sie zu:
+   - **OSV.dev** für Debian, Ubuntu und Proxmox: welche CVEs schließt das Update?
+   - **Microsoft Security Update Guide** (CVRF der letzten 4 Monate): KB-Nummer → CVEs, Schweregrad, „Exploited“.
+   - **CISA KEV**: aktiv ausgenutzte Schwachstellen. Treffer sind immer „kritisch“.
+   - RHEL/Rocky/Alma: CVEs und Schweregrad direkt aus `dnf updateinfo`.
+3. Optional **Greenbone/OpenVAS** (Einstellungen → Greenbone): die Befunde des jeweils letzten Scans werden über die IP den Servern zugeordnet.
+
+Die Listen werden in `/var/lib/ansible-patch/cve` zwischengespeichert. Die VM braucht dafür Zugriff auf `api.osv.dev`, `api.msrc.microsoft.com` und `www.cisa.gov`.
+
+**Greenbone anbinden:** GMP über TLS (Port 9390), oder per SSH zum Greenbone-Host und dort `socat` auf den gvmd-Socket (bei den Community-Containern liegt er im Volume `greenbone-community-edition_gvmd_socket_vol`). Benutzer und Passwort trägst du im Panel ein; das Passwort liegt nur in `settings.json` (Rechte 600).
+
+Kein Zugang zur Greenbone-VM (keine Konsole, Passwort unbekannt)? Auf dem Proxmox-Host, auf dem sie läuft:
+`bash install-ansible-proxmox.sh --greenbone --ip <greenbone-ip> --password <neues-passwort>`
+Das setzt das root-Passwort, erlaubt SSH für root, legt den Benutzer `greenbone` an, trägt den Key der Ansible-VM ein und installiert `socat`. Mit Guest-Agent ohne Neustart, sonst wird die VM kurz heruntergefahren und die Disk mit `virt-customize` geändert.
 
 ## Web-Panel
 
@@ -142,7 +190,7 @@ Den Update-Modus kannst du auch per Proxmox-Tag setzen: `patch-w1`, `patch-w2`, 
 | Status-API (nur lesen) | `http://<IP-der-VM>:8088/status.json` | frei im LAN |
 | Apprise | `http://<IP-der-VM>:8000/cfg/patch` | `admin` / `APPRISE_PASSWORD` aus `/opt/ansible-ui/.env` |
 
-Reiter im Panel: **Übersicht**, **Server & Plan**, **Zeitplan**, **Updates starten**, **Live vom Server**, **Verlauf**, **Statistik**, **Snapshots**, **Einstellungen**.
+Reiter im Panel: **Übersicht**, **Server & Plan**, **Zeitplan**, **Updates starten**, **Live vom Server**, **Verlauf**, **Statistik**, **Schwachstellen**, **Snapshots**, **Einstellungen**.
 
 ![Zeitplan](docs/screenshots/zeitplan.png)
 
@@ -182,6 +230,7 @@ Alle Meldungen laufen über den [Apprise](https://github.com/caronc/apprise)-Con
 | `patchweek --cleanup` | alte Pre-Update-Snapshots löschen |
 | `patchweek --doctor` | Vorab-Prüfung: Dienste, Speicher, alle Server per SSH erreichbar? |
 | `patchweek --backup` | Einstellungen sichern (`--backup --list`, `--backup --restore DATEI`). Läuft auch automatisch sonntags 02:00, die letzten 8 bleiben in `/var/backups/ansible-patch`. Enthält Passwörter und SSH-Key, nicht weitergeben. |
+| `patchweek --vulns` | ausstehende Updates und Schwachstellen prüfen |
 | `touch /opt/ansible-patch/PAUSE` | Change-Freeze an (`rm` = aus) |
 | `systemctl list-timers 'ansible-patch*'` | nächste Termine |
 
@@ -191,16 +240,17 @@ Protokolle: `/var/log/ansible-patch/`.
 
 ```
 ├── build-installer.sh        # baut dist/install-ansible-proxmox.sh
-├── installer/install-header.sh
 ├── install-from-pc.sh        # vom eigenen PC: bauen, auf den Host kopieren, ausführen
+├── greenbone-zugang.sh       # SSH-Zugang zur Greenbone-VM einrichten
+├── installer/install-header.sh
 ├── create-ansible-vm.sh      # läuft auf dem Proxmox-Host: VM anlegen / --update
 ├── deploy-ansible.sh         # läuft in der VM: Docker, Container, Dienste, fail2ban
 ├── ansible/
 │   ├── ansible.cfg, discover.conf.example
 │   ├── inventory/            # hosts.yml (Beispiel), group_vars
-│   ├── playbooks/            # patch-week, pve-hosts, rollback, reboot, snapshot-*
+│   ├── playbooks/            # patch-week (Linux + Windows), pve-hosts, pending, rollback, reboot, snapshot-*
 │   ├── tasks/                # Snapshot, Docker-Update, Health-Check, Notify
-│   ├── scripts/              # patchweek, Panel, Zeitplan, Erkennung, Assistent
+│   ├── scripts/              # patchweek, Panel, Zeitplan, Erkennung, Assistent, vulns.py (CVE/Greenbone)
 │   ├── docker/               # Ansible-Image, Compose (Apprise, Status)
 │   ├── systemd/              # Timer und Dienste
 │   └── fail2ban/
@@ -217,7 +267,7 @@ Protokolle: `/var/log/ansible-patch/`.
 
 ## Grenzen und Hinweise
 
-- Nur Linux mit apt (Debian, Ubuntu, Proxmox). Windows wird nicht unterstützt.
+- Linux mit apt (Debian, Ubuntu, Proxmox) oder dnf sowie Windows Server ab 2019 (OpenSSH). Kein WinRM.
 - Proxmox-Major-Upgrades (z. B. 8 → 9) werden bewusst nicht automatisiert.
 - Der Testlauf (`--check`) braucht auf den Gästen `python3-apt`.
 - LXCs ohne SSH-Server: `pct exec <vmid> -- apt install -y openssh-server`.

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
-discover-inventory.py – liest alle Linux-VMs und -LXCs aus Proxmox aus und erzeugt
-daraus automatisch das Ansible-Inventar (inventory/hosts.yml).
+discover-inventory.py – liest alle Linux-VMs/-LXCs und Windows-VMs aus Proxmox aus
+und erzeugt daraus automatisch das Ansible-Inventar (inventory/hosts.yml).
+
+Windows-VMs (Proxmox-OS-Typ win*) kommen zusätzlich in die Gruppe "windows"
+(Verbindung per OpenSSH + PowerShell, siehe inventory/group_vars/windows.yml).
+Der SSH-Key wird über den QEMU-Guest-Agent eingetragen; dabei wird bei Bedarf
+auch der OpenSSH-Server installiert und gestartet (Windows Server 2019+).
 
 Läuft in der Ansible-VM als root. Verbindet sich per SSH als root mit dem
 Proxmox-Host (Key wurde bei der Installation eingetragen).
@@ -14,6 +19,7 @@ Zuordnung zur Update-Woche über Proxmox-Tags (GUI: VM > Übersicht > Tags):
     patch-manual -> nur manuell (patchweek --manual)
     (kein Tag) -> DEFAULT_WEEK aus discover.conf (Standard: manual)
     Vorrang haben die Einstellungen aus setup-servers (servers.json).
+    Höchsten Vorrang haben feste Regeln aus rules.json (siehe scripts/pins.py).
 
 Weitere Tags:
     no-reboot  -> reboot_allowed: false
@@ -29,6 +35,7 @@ Aufruf:
     discover-inventory.py --dry-run       # nur anzeigen
 """
 import argparse
+import base64
 import datetime
 import ipaddress
 import json
@@ -45,6 +52,22 @@ CONF = os.path.join(BASE, "discover.conf")
 SERVERS = os.path.join(BASE, "servers.json")   # Entscheidungen aus setup-servers.py
 INV = os.path.join(BASE, "inventory", "hosts.yml")
 PUBKEY = "/root/.ssh/id_ed25519.pub"
+
+
+def load_pins():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pins", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pins.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def settings_id(g, dup_vmids):
+    """Schlüssel in servers.json. Gibt es dieselbe VMID auf mehreren Proxmox-Hosts
+    (keine Cluster-Kopplung), wird "<knoten>:<vmid>" verwendet, sonst nur die VMID."""
+    return f"{g['node']}:{g['vmid']}" if g["vmid"] in dup_vmids else str(g["vmid"])
+
+
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
 
 
@@ -154,9 +177,64 @@ def guest_os(pve, g):
     return cfg.get("ostype", "")
 
 
+def win_key_script(key, user="Administrator"):
+    """PowerShell-Skript: OpenSSH-Server einrichten, PowerShell als Standard-Shell,
+    Key der Ansible-VM eintragen (Administratoren: administrators_authorized_keys)."""
+    k = key.replace("'", "''")
+    u = re.sub(r"[^A-Za-z0-9_.$-]", "", user.split("\\")[-1]) or "Administrator"
+    return f"""$ErrorActionPreference = 'Stop'
+try {{
+  if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {{
+    Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
+  }}
+  Set-Service sshd -StartupType Automatic
+  Start-Service sshd
+  if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {{
+    New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+  }}
+  New-Item -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Force | Out-Null
+  New-ItemProperty -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Name DefaultShell -PropertyType String -Force `
+    -Value "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" | Out-Null
+  $k = '{k}'
+  # Administratoren: Key gehört nach ProgramData (Vorgabe von Windows-OpenSSH)
+  $f = "$env:ProgramData\\ssh\\administrators_authorized_keys"
+  if (-not (Test-Path $f) -or -not (Select-String -Path $f -SimpleMatch $k -Quiet)) {{ Add-Content -Path $f -Value $k -Encoding ascii }}
+  icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+  # Zusätzlich im Benutzerprofil (falls der Benutzer kein Administrator ist)
+  $d = "$env:SystemDrive\\Users\\{u}\\.ssh"
+  if (Test-Path "$env:SystemDrive\\Users\\{u}") {{
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    $g = "$d\\authorized_keys"
+    if (-not (Test-Path $g) -or -not (Select-String -Path $g -SimpleMatch $k -Quiet)) {{ Add-Content -Path $g -Value $k -Encoding ascii }}
+  }}
+  exit 0
+}} catch {{ Write-Output $_.Exception.Message; exit 1 }}
+"""
+
+
+def win_encoded(script):
+    """Für powershell -EncodedCommand (UTF-16LE, Base64) – keine Probleme mit Anführungszeichen."""
+    return base64.b64encode(script.encode("utf-16-le")).decode()
+
+
+def push_key_windows(pve, g, key, user="Administrator"):
+    """Key über den QEMU-Guest-Agent in eine Windows-VM eintragen (kein Passwort nötig)."""
+    cmd = ("qm guest exec {} --timeout 600 -- powershell.exe -NoProfile -NonInteractive "
+           "-ExecutionPolicy Bypass -EncodedCommand {}").format(g["vmid"], win_encoded(win_key_script(key, user)))
+    r = pve.run(cmd, check=False, node=g["node"])
+    if r.returncode != 0:
+        return False
+    try:
+        return json.loads(r.stdout).get("exitcode", 1) == 0
+    except json.JSONDecodeError:
+        return False
+
+
 def push_key(pve, g, key, install_sshd, user="root"):
     """SSH-Key der Ansible-VM in den Gast eintragen – über Proxmox (pct exec bzw.
     Guest-Agent), also ohne Passwort. Bei user != root zusätzlich sudo ohne Passwort."""
+    if g.get("os") == "windows":
+        return push_key_windows(pve, g, key, user)
     q = shlex.quote(key)
     u = shlex.quote(user)
     home = "/root" if user == "root" else f"$(getent passwd {u} | cut -d: -f6)"
@@ -243,18 +321,27 @@ def main():
         with open(SERVERS) as f:
             settings = json.load(f)
     skipped, control_node, used = [], None, set()
+    pins = load_pins()
+    rules = pins.load()
+    vm_count = {}
+    for g in guests:
+        vm_count[g["vmid"]] = vm_count.get(g["vmid"], 0) + 1
+    dup_vmids = {v for v, c in vm_count.items() if c > 1}
 
     for g in sorted(guests, key=lambda x: x["vmid"]):
         pve = pve_for.get(g["node"], first)
         tags = set(filter(None, re.split(r"[;, ]", g.get("tags", "") or "")))
         label = f"{g.get('name')} ({g['type']} {g['vmid']})"
-        st = settings.get(str(g["vmid"]), {})
+        sid = settings_id(g, dup_vmids)
+        st = settings.get(sid) or (settings.get(str(g["vmid"]), {}) if sid != str(g["vmid"]) else {})
         if g.get("status") != "running":
             skipped.append(f"{label}: nicht gestartet"); continue
         ostype = guest_os(pve, g)
-        # Nur Linux-Server: VMs mit OS-Typ l26/l24, LXCs mit Debian/Ubuntu/RHEL-Familie
-        if g["type"] == "qemu" and ostype and not ostype.startswith("l2"):
-            skipped.append(f"{label}: kein Linux (OS-Typ {ostype})"); continue
+        # Linux-Server (VMs mit OS-Typ l26/l24, LXCs mit Debian/Ubuntu/RHEL-Familie) und Windows-VMs (win*)
+        is_win = g["type"] == "qemu" and ostype.startswith("win")
+        g["os"] = "windows" if is_win else "linux"
+        if g["type"] == "qemu" and ostype and not ostype.startswith("l2") and not is_win:
+            skipped.append(f"{label}: weder Linux noch Windows (OS-Typ {ostype})"); continue
         if g["type"] == "lxc" and ostype and ostype not in ("debian", "ubuntu", "devuan", "centos", "fedora"):
             skipped.append(f"{label}: {ostype} wird nicht unterstützt"); continue
         ip = guest_ip(pve, g, subnet)
@@ -268,7 +355,7 @@ def main():
         name = safe_name(g.get("name"), g["vmid"], used)
         hv = {"ansible_host": "127.0.0.1" if is_self else ip, "vmid": g["vmid"],
               "guest_type": g["type"], "pve_node": g["node"]}
-        if "no-docker" in tags:
+        if "no-docker" in tags or is_win:
             hv["docker_update"] = False
         if is_self:  # Status-Container nicht während eines Laufs neu erstellen
             hv["docker_compose_exclude"] = ["ansible-ui"]
@@ -279,10 +366,15 @@ def main():
         elif "snap-vzdump" in tags:
             hv["pre_update_method"] = "vzdump"
 
-        user = st.get("user", "root")
-        if user != "root" and not is_self:
-            hv["ansible_user"] = user
-            hv["guest_become"] = True
+        if is_win:
+            # Verbindung (OpenSSH/PowerShell) kommt aus group_vars/windows.yml
+            hv["ansible_user"] = st.get("user", "Administrator")
+            hv["_win"] = True
+        else:
+            user = st.get("user", "root")
+            if user != "root" and not is_self:
+                hv["ansible_user"] = user
+                hv["guest_become"] = True
         # Reihenfolge: Assistent (servers.json) > Proxmox-Tag > DEFAULT_WEEK
         week = st.get("mode") or next((t[-1] for t in tags if t in ("patch-w1", "patch-w2", "patch-w3")),
                                       None) or ("manual" if "patch-manual" in tags else
@@ -292,14 +384,22 @@ def main():
         if st.get("key_ok") is False and week in ("1", "2", "3", "web1", "web2", "web3"):
             skipped.append(f"{label}: SSH-Key fehlt -> vorerst nur manuell (setup-servers --all)")
             week = "manual"
+        fx = None if is_self else (pins.fixed_for(rules, name, ip) or pins.fixed_for(rules, g.get("name"), ip))
+        if fx:
+            if st.get("key_ok") is False and fx[0] in ("1", "2", "3", "web1", "web2", "web3"):
+                skipped.append(f"{label}: feste Welle {fx[0]}, aber SSH-Key fehlt (setup-servers --all)")
+            week = fx[0]
+            hv["_fixed"] = True
         if is_self:
             week = "1"
+        hv["_sid"] = sid
         hv["_new"] = not st and not is_self
         weeks[week].append((name, hv, g, ip, is_self))
 
     if args.list_json:
         print(json.dumps([{"name": n, "vmid": g["vmid"], "type": g["type"], "node": g["node"], "ip": ip,
-                           "week": w, "user": hv.get("ansible_user", "root"), "self": is_self}
+                           "week": w, "user": hv.get("ansible_user", "root"), "self": is_self, "os": g.get("os", "linux"),
+                           "sid": hv["_sid"], "fixed": bool(hv.get("_fixed"))}
                           for w, lst in weeks.items() for n, hv, g, ip, is_self in lst]))
         return
 
@@ -345,6 +445,9 @@ def main():
                 if k.startswith("_"):
                     continue
                 out.append(f"          {k}: {str(v).lower() if isinstance(v, bool) else v}")
+    wins = [n for wk, w in weeks.items() if wk != "never" for n, hv, *_ in w if hv.get("_win")]
+    out += ["    windows:   # Windows-Server (OpenSSH, group_vars/windows.yml)",
+            "      hosts:" if wins else "      hosts: {}"] + [f"        {n}:" for n in wins]
     out += ["    patch_week_4:   # Proxmox-Hosts", "      children:", "        pve_nodes:",
             "    patch_web:   # Webserver-Gruppe (alle Abschnitte)", "      children:",
             "        patch_web_1:", "        patch_web_2:", "        patch_web_3:", ""]
@@ -367,6 +470,15 @@ def main():
             names = [f"{n} ({e.get('host', '?')})" for n, e in sorted(ext.items()) if str(e.get("mode", "manual")) == w]
             if names:
                 print(f"   { {'manual': 'Manuell', 'never': 'Nie', 'web1': 'Webserver 1', 'web2': 'Webserver 2', 'web3': 'Webserver 3'}.get(w, 'Woche ' + w) }: " + ", ".join(names))
+    try:
+        ext_rows = [(n, e.get("host"), str(e.get("mode", "manual"))) for n, e in ext.items()]
+    except AttributeError:
+        ext_rows = []
+    for c in pins.conflicts(rules, [(n, ip, wk) for wk, w in weeks.items() for n, _, _, ip, _ in w] + ext_rows):
+        warn(f"REGEL: {c}")
+    fixed = [n for w in weeks.values() for n, hv, *_ in w if hv.get("_fixed")]
+    if fixed:
+        print("Feste Wellen (rules.json): " + ", ".join(fixed))
     new = [n for w in weeks.values() for n, hv, *_ in w if hv.get("_new")]
     if not weeks["never"]:
         weeks.pop("never")

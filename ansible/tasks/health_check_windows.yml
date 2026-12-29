@@ -1,0 +1,49 @@
+---
+# Funktionsprüfung nach dem Update – Windows
+#   health_check_services: [W3SVC, MSSQLSERVER]   # Dienstnamen (nicht Anzeigenamen)
+#   health_check_urls:     [https://intranet.example.lan/]
+- name: "[Windows] Dienststatus einlesen"
+  ansible.windows.win_service_info:
+    name: "{{ item }}"
+  loop: "{{ health_check_services | default([]) }}"
+  register: _win_svc
+
+- name: "[Windows] Kritische Dienste laufen"
+  ansible.builtin.assert:
+    that:
+      - item.exists
+      - item.services[0].state == 'started'
+    fail_msg: "Dienst {{ item.item }} läuft nach dem Update NICHT auf {{ inventory_hostname }}"
+    quiet: true
+  loop: "{{ _win_svc.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: "[Windows] HTTP-Checks"
+  ansible.builtin.uri:
+    url: "{{ item }}"
+    status_code: [200, 301, 302, 401]
+    validate_certs: false
+  register: _http
+  retries: 5
+  delay: 10
+  until: _http is succeeded
+  loop: "{{ health_check_urls | default([]) }}"
+  delegate_to: localhost
+  vars: {ansible_shell_type: sh}
+
+- name: "[Windows] Automatische Dienste, die nicht laufen"
+  ansible.windows.win_powershell:
+    script: |
+      $Ansible.Changed = $false
+      Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State<>'Running'" |
+        Where-Object { $_.Name -notmatch '^(gupdate|edgeupdate|sppsvc|RemoteRegistry|MapsBroker|CDPSvc|tiledatamodelsvc|WbioSrvc|clr_optimization.*|GoogleUpdater.*)' } |
+        Select-Object -ExpandProperty Name
+  register: _win_stopped
+  changed_when: false
+  check_mode: false
+
+- name: "[Windows] Warnung bei gestoppten Auto-Diensten"
+  ansible.builtin.debug:
+    msg: "WARNUNG – automatische Dienste laufen nicht: {{ _win_stopped.output | join(', ') }}"
+  when: _win_stopped.output | default([]) | length > 0

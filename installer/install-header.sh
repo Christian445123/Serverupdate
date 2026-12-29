@@ -44,6 +44,9 @@ find "$WORK" -type f \( -name '*.sh' -o -name '*.yml' -o -name '*.cfg' -o -name 
   -exec sed -i 's/\r$//' {} +
 chmod +x "$WORK"/*.sh "$WORK"/ansible/scripts/*.sh
 
+if [[ "${1:-}" == "--greenbone" ]]; then   # SSH-Zugang zur Greenbone-VM einrichten
+  shift; bash "$WORK/greenbone-zugang.sh" "$@"; exit $?
+fi
 bash "$WORK/create-ansible-vm.sh" "$@"
 exit $?
 __PAYLOAD_BELOW__

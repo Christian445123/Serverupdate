@@ -1,10 +1,47 @@
 # Changelog
 
-## 1.2.0 – 2026-12-16
+## 1.4.0 – 2026-12-29
+
+Führt die beiden getrennten Entwicklungsstände 1.2.0 (GitHub) und 1.3.1 zusammen.
+
+- Enthält alles aus beiden Ständen: `--doctor`, `--backup`, `install-from-pc.sh` sowie Windows-Server, Schwachstellen, Greenbone und feste Wellen
+- **Schutz vor älteren Versionen:** „System aktualisieren“ spielt keine ältere Version als die installierte mehr ein; das Panel zeigt „GitHub ist älter“ (Ausnahme: `selfupdate.sh --allow-downgrade`)
+- Sicherung (`--backup`) enthält jetzt auch Server-Einstellungen, externe Server, feste Wellen und `group_vars`
+- `--doctor` prüft Windows-Server mit `win_ping` und testet Greenbone, falls eingeschaltet
+- `inventory/group_vars/windows.yml` wird bei Updates nicht mehr überschrieben
+- Fix: Update/Wiederherstellen brach beim Bauen des Docker-Images ab, wenn Ansible Galaxy nicht erreichbar ist. Die Collection `ansible.windows` kommt jetzt direkt von GitHub (Galaxy nur als Reserve)
+- Das Image wird vor dem Austauschen der Dateien gebaut: schlägt der Bau fehl, bleibt die VM unverändert. Die Fehlermeldung steht im Protokoll
+- Update-Suche und Download laufen bei öffentlichen Repositories ohne `api.github.com` (dort nur 60 Abfragen je Stunde); klare Meldung bei Abfragelimit, 404 und fehlendem Zugriff
+- „Nach Updates suchen“ zeigt das Ergebnis und die Uhrzeit der Prüfung an
+- Fix: Das laufende Update-Skript wurde während des Updates überschrieben
+- `greenbone-zugang.sh`: ohne `--password` wird ein zufälliges Passwort gesetzt statt `root`
+
+## 1.3.1 – 2026-12-16
+
+- **Feste Wellen** (`rules.json`, Vorlage `rules.default.json`): Server per Name oder IP fest einer Welle zuordnen; Panel, Assistent, Proxmox-Tags und fehlender SSH-Key können sie nicht mehr verschieben. `separate` = Server, die nie in derselben Welle sein dürfen (Warnung in Panel und Inventar)
+- Panel zeigt feste Wellen mit Schloss statt Auswahlliste
+- Fix: Gleiche VMID auf zwei eigenständigen Proxmox-Hosts überschrieb gegenseitig die Einstellungen (Welle „sprang zurück“). Einstellungen werden dann als `<knoten>:<vmid>` gespeichert
+
+## 1.3.0 – 2026-12-16
+
+- Neuer Reiter **Schwachstellen**: ausstehende Updates aller Server (Linux, Proxmox-Hosts, Windows) mit Einstufung kritisch/hoch/mittel/niedrig, CVE-Nummern, CVSS und Kennzeichnung „aktiv ausgenutzt“
+- CVE-Daten werden heruntergeladen und zwischengespeichert: OSV.dev (Debian/Ubuntu), Microsoft Security Update Guide (CVRF, KB → CVE), CISA KEV; RHEL-Familie über `dnf updateinfo`
+- **Greenbone/OpenVAS-Abgleich** über GMP (TLS, SSH + gvmd-Socket oder lokaler Socket): Ergebnisse des letzten Scans je IP, Server-Liste als Ziel/Aufgabe übergeben, Scan starten
+- Tägliche Prüfung 06:15 (`ansible-patch-vulns.timer`), `patchweek --vulns`, Kurzfassung in `status.json`
+
+## 1.2.0 – 2026-12-16 (GitHub-Stand)
 
 - `patchweek --doctor`: Vorab-Prüfung (Docker, Panel, Zeitplan, Speicher, Apprise, SSH-Erreichbarkeit aller Server)
 - `patchweek --backup`: Einstellungen, Inventar, Zeitplan, Verlauf, Passwörter und SSH-Key sichern (`--list`, `--restore DATEI`); wöchentlich automatisch, die letzten 8 bleiben (`/var/backups/ansible-patch`)
 - `install-from-pc.sh`: Installation vom eigenen PC aus
+
+## 1.2.0 – 2026-12-16 (paralleler Stand)
+
+- **Windows-Server** (2019/2022/2025): automatische Erkennung von Windows-VMs (Proxmox-OS-Typ `win*`), Gruppe `windows`, Updates über OpenSSH + PowerShell mit `ansible.windows.win_updates`, Snapshot vorher, Neustart bei Bedarf, Dienst- und HTTP-Prüfung, eigene Hänger-Grenze
+- `setup-servers` richtet OpenSSH, PowerShell-Standard-Shell und Key per Guest-Agent oder einmaligem Passwort ein; externe Windows-Server mit `--external`
+- Panel: Windows-Kennzeichen, Update-Sperren per KB-Nummer, Neustart und Live-Ansicht (Windows-Update-Ereignisse, Hotfixes) für Windows
+- Docker-Image enthält die Collection `ansible.windows`
+- Snapshot-Aufräumen berücksichtigt jetzt auch die Webserver-Gruppe
 
 ## 1.1.0 – 2026-12-16
 

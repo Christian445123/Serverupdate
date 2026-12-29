@@ -1,0 +1,5 @@
+{
+  "_info": "Feste Wellen: diese Server werden IMMER in die angegebene Welle gelegt (Panel/Assistent/Tags werden ignoriert). 'separate' = nie in derselben Welle. 'match' = Servername oder IP. Beispiel: {\"match\": \"192.168.1.10\", \"wave\": \"2\", \"label\": \"DNS 2 vor DNS 1\"}",
+  "fixed": [],
+  "separate": []
+}

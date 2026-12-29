@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 .env
 settings.json
+rules.json
 ansible/status/
 ansible/inventory/external.yml
 ansible/servers.json

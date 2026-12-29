@@ -1,0 +1,82 @@
+---
+# =====================================================================
+#  Ausstehende Updates aller Server einsammeln (ändert nichts, außer der
+#  Paketliste per apt-get update). Ergebnis: status/pending/<server>.json
+#  Danach bewertet scripts/vulns.py die Updates (CVE, CISA-KEV, Microsoft,
+#  Greenbone) -> status/vulns.json -> Panel-Reiter „Schwachstellen“.
+#
+#  Aufruf: ansible-playbook playbooks/pending.yml   (bzw. patchweek --vulns)
+# =====================================================================
+- name: Ausstehende Updates – Linux und Proxmox-Hosts
+  hosts: patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual:pve_nodes:!windows
+  gather_facts: false
+  become: "{{ guest_become | default(false) }}"
+  ignore_unreachable: true
+  strategy: free
+  tasks:
+    - name: Updates ermitteln
+      ansible.builtin.script:
+        cmd: ../scripts/remote/pending-linux.py
+        executable: python3
+      register: _p
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      ignore_errors: true
+
+    - name: Ergebnis ablegen
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/../status/pending/{{ inventory_hostname }}.json"
+        mode: "0644"
+        content: >-
+          {{ ((_p.stdout | from_json) if (_p.rc | default(1)) == 0 and (_p.stdout | default('') | trim | length > 0) else {'error': ((_p.stderr | default(_p.msg | default('nicht erreichbar'))) | trim | truncate(300))})
+             | combine({'host': inventory_hostname, 'ip': ansible_host | default(inventory_hostname), 'os': 'linux',
+                        'proxmox': inventory_hostname in groups['pve_nodes'], 'time': lookup('pipe', 'date -Iseconds')})
+             | to_nice_json }}
+      delegate_to: localhost
+      become: false
+      check_mode: false
+
+- name: Ausstehende Updates – Windows
+  hosts: windows
+  gather_facts: false
+  ignore_unreachable: true
+  strategy: free
+  tasks:
+    - name: Windows-Updates suchen (alle Kategorien, ohne optionale)
+      ansible.windows.win_updates:
+        state: searched
+        category_names: '*'
+        skip_optional: true
+      register: _wu
+      check_mode: false
+      failed_when: false
+      ignore_errors: true
+
+    - name: Neustart offen?
+      ansible.windows.win_powershell:
+        script: |
+          $Ansible.Changed = $false
+          (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+          (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+      register: _wr
+      check_mode: false
+      failed_when: false
+      ignore_errors: true
+
+    - name: Ergebnis ablegen
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/../status/pending/{{ inventory_hostname }}.json"
+        mode: "0644"
+        content: >-
+          {{ ({'manager': 'windows',
+               'updates': (_wu.updates | default({}) | dict2items | map(attribute='value') | list),
+               'reboot_required': (_wr.output | default([false]) | first | default(false)) | bool}
+              if (_wu.failed is not defined or not _wu.failed) and _wu.unreachable is not defined
+              else {'error': (_wu.msg | default('nicht erreichbar')) | truncate(300)})
+             | combine({'host': inventory_hostname, 'ip': ansible_host | default(inventory_hostname), 'os': 'windows',
+                        'time': lookup('pipe', 'date -Iseconds')})
+             | to_nice_json }}
+      delegate_to: localhost
+      vars: {ansible_shell_type: sh}
+      check_mode: false

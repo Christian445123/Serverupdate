@@ -20,6 +20,9 @@
 #                                       # (ohne Namen: alle manuellen Server)
 #     run-patchweek.sh --plan        # Übersicht: was wird wann aktualisiert
 #     run-patchweek.sh --report      # nur anzeigen, welche Updates anstehen
+#     run-patchweek.sh --vulns       # ausstehende Updates + CVEs/KEV/Greenbone bewerten (status/vulns.json)
+#     run-patchweek.sh --greenbone-push  # Server-Liste als Ziel/Aufgabe in Greenbone anlegen
+#     run-patchweek.sh --greenbone-scan  # dasselbe und Greenbone-Scan starten
 #     run-patchweek.sh --discover    # Server aus Proxmox neu einlesen
 #     run-patchweek.sh --status      # status.json für das Dashboard neu erzeugen
 #     run-patchweek.sh --progress    # laufenden Patch mit Fortschritt/Restzeit anzeigen (-f = live)
@@ -61,6 +64,9 @@ while [[ $# -gt 0 ]]; do
     --status)  exec python3 -I "${ANSIBLE_DIR}/scripts/status.py" ;;
     --progress) shift; exec python3 -I "${ANSIBLE_DIR}/scripts/progress.py" "$@" ;;
     --report)  ACTION=report; shift ;;
+    --vulns)   ACTION=vulns; shift ;;
+    --greenbone-push) ACTION=gbpush; shift ;;
+    --greenbone-scan) ACTION=gbscan; shift ;;
     --server)  WEEK=server; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
     --reboot)  ACTION=reboot; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2 ;;
     --rollback) ACTION=rollback; LIMIT="${2:?Servername fehlt}"; name_ok "$LIMIT"; shift 2
@@ -69,17 +75,21 @@ while [[ $# -gt 0 ]]; do
     --kill)    exec python3 -I "${ANSIBLE_DIR}/scripts/killrun.py" ;;
     --stop)    if [[ -f "${ANSIBLE_DIR}/status/current.json" ]]; then touch "$STOP_FILE"
                  echo "Abbruch angefordert: der Lauf endet nach dem aktuellen Server."; else echo "Es läuft kein Patch."; fi; exit 0 ;;
+    --discover) ACTION=discover; shift ;;
     --doctor)  exec bash "${ANSIBLE_DIR}/scripts/doctor.sh" ;;
     --backup)  shift; exec bash "${ANSIBLE_DIR}/scripts/backup.sh" "$@" ;;
-    --discover) ACTION=discover; shift ;;
-    -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
 done
 
 # Nur eine Instanz gleichzeitig (vor dem Log, damit abgewiesene Starts keine Logdatei anlegen)
 exec 9>"$LOCK_FILE"
-flock -n 9 || { echo "Es läuft bereits ein Patch-Lauf."; exit 1; }
+if ! flock -n 9; then
+  # Schwachstellen-Prüfung nach Zeitplan: während eines Patch-Laufs einfach auslassen
+  [[ $ACTION == vulns ]] && { echo "Es läuft gerade ein Patch-Lauf – Prüfung ausgelassen."; exit 0; }
+  echo "Es läuft bereits ein Patch-Lauf."; exit 1
+fi
 rm -f "$STOP_FILE"   # alte Abbruch-Anforderung verwerfen
 
 mkdir -p "$LOG_DIR"
@@ -190,6 +200,18 @@ fi
 if [[ $ACTION == report ]]; then
   set_current "Report"
   RC=0; ansible-playbook playbooks/report.yml || RC=$?
+  exit $RC
+fi
+if [[ $ACTION == vulns ]]; then
+  set_current "Updates & Schwachstellen prüfen"
+  mkdir -p "${ANSIBLE_DIR}/status/pending"
+  RC=0; ansible-playbook playbooks/pending.yml || RC=$?
+  python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" || RC=$?
+  exit $RC
+fi
+if [[ $ACTION == gbpush || $ACTION == gbscan ]]; then
+  set_current "Greenbone abgleichen"
+  RC=0; python3 -I "${ANSIBLE_DIR}/scripts/vulns.py" "--greenbone-$([[ $ACTION == gbscan ]] && echo scan || echo push)" || RC=$?
   exit $RC
 fi
 if [[ $ACTION == discover ]]; then

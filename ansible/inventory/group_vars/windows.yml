@@ -1,0 +1,23 @@
+# =====================================================================
+#  Windows-Server (Gruppe "windows")
+#  Verbindung per OpenSSH (Windows Server 2019/2022/2025 eingebaut) mit
+#  dem SSH-Key der Ansible-VM. Standard-Shell auf dem Server: PowerShell
+#  (setzt setup-servers automatisch). Kein Docker, kein sudo.
+# =====================================================================
+ansible_connection: ssh
+ansible_shell_type: powershell
+ansible_user: Administrator
+guest_become: false
+docker_update: false
+
+# Welche Updates installiert werden (ansible.windows.win_updates category_names)
+#   SecurityUpdates, CriticalUpdates, UpdateRollups, DefinitionUpdates (Defender),
+#   Updates, FeaturePacks, ServicePacks, Tools, Drivers, Upgrades, '*'
+win_update_categories:
+  - SecurityUpdates
+  - CriticalUpdates
+  - UpdateRollups
+  - DefinitionUpdates
+
+win_reboot_timeout: 3600            # Windows braucht nach Updates oft lange zum Starten
+win_hang_timeout: 5400              # Hänger-Erkennung: 90 Min. pro Schritt (Linux: 30 Min.)

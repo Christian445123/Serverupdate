@@ -77,21 +77,28 @@ def warm():
 
 def collect(refresh=False):
     st = setup.load_settings()
+    pins = setup.load_pins()
+    rules = pins.load()
     rows = []
     for s in servers(refresh):
-        e = st.get(str(s["vmid"]), {})
-        mode = e.get("mode") or s["week"]
-        rows.append({"kind": "pve", "id": str(s["vmid"]), "name": s["name"], "ip": s["ip"],
-                     "type": s["type"], "user": s["user"], "mode": "1" if s["self"] else mode,
+        sid = setup.sid_of(s)
+        e = st.get(sid) or st.get(str(s["vmid"]), {})
+        mode = s["week"] if s.get("fixed") else (e.get("mode") or s["week"])
+        rows.append({"kind": "pve", "id": sid, "name": s["name"], "ip": s["ip"], "vmid": s["vmid"],
+                     "fixed": "feste Regel" if s.get("fixed") else None,
+                     "type": s["type"], "os": s.get("os", "linux"), "user": s["user"], "mode": "1" if s["self"] else mode,
                      "self": s["self"], "key_ok": True if s["self"] else e.get("key_ok", None),
                      "new": not e and not s["self"]})
     for n, e in setup.load_external().items():
         rows.append({"kind": "ext", "id": n, "name": n, "ip": f"{e['host']}" + (f":{e['port']}" if e.get("port", 22) != 22 else ""),
-                     "type": "extern", "user": e.get("user", "root"), "mode": e.get("mode", "manual"),
+                     "type": "extern", "os": e.get("os", "linux"), "user": e.get("user", "root"), "mode": e.get("mode", "manual"),
                      "self": False, "key_ok": e.get("key_ok", False), "new": False})
     last = {x.get("name"): x.get("last") for x in read_status().get("servers", [])}
     opts = hostopts_load()
     for r in rows:
+        fx = None if r["self"] else pins.fixed_for(rules, r["name"], r["ip"])
+        if fx:
+            r["mode"], r["fixed"] = fx[0], fx[1] or "feste Regel"
         r["last"] = last.get(r["name"])
         o = opts.get(r["name"], {})
         r["hold"], r["skip"] = o.get("hold", []), o.get("skip", [])
@@ -101,7 +108,8 @@ def collect(refresh=False):
     order = {"1": 0, "2": 1, "3": 2, "web1": 3, "web2": 4, "web3": 5, "manual": 6, "never": 7}
     rows.sort(key=lambda r: (order.get(r["mode"], 9), r["kind"], r["name"]))
     nxt4 = setup.next_run(4)
-    return {"servers": rows, "web": setup.web_conf(), "proxmox_next": nxt4.strftime("%d.%m.%Y %H:%M") if nxt4 else None,
+    warnings = pins.conflicts(rules, [(r["name"], r["ip"], r["mode"]) for r in rows])
+    return {"servers": rows, "rule_warnings": warnings, "web": setup.web_conf(), "proxmox_next": nxt4.strftime("%d.%m.%Y %H:%M") if nxt4 else None,
             "read_at": datetime.datetime.fromtimestamp(CACHE["t"]).strftime("%H:%M")}
 
 
@@ -109,21 +117,26 @@ def save(changes):
     valid = set(setup.MODES)
     st = setup.load_settings()
     ext = setup.load_external()
+    pins = setup.load_pins()
+    rules = pins.load()
     names = {}
     for s in servers():
-        names[str(s["vmid"])] = s
+        names[setup.sid_of(s)] = s
     for c in changes:
         mode = c.get("mode")
         if mode not in valid:
             raise ValueError(f"ungültiger Modus: {mode}")
         if c.get("kind") == "pve":
             vid = str(c.get("id"))
-            if vid not in names or names[vid]["self"]:
-                continue
-            e = st.get(vid, {"name": names[vid]["name"], "user": names[vid]["user"]})
+            if vid not in names or names[vid]["self"] or names[vid].get("fixed") \
+                    or pins.fixed_for(rules, names[vid]["name"], names[vid]["ip"]):
+                continue      # feste Welle (rules.json) – nicht änderbar
+            e = st.get(vid) or dict(st.get(str(names[vid]["vmid"]), {})) or {"name": names[vid]["name"], "user": names[vid]["user"]}
             e["mode"] = mode
             st[vid] = e
         elif c.get("kind") == "ext" and c.get("id") in ext:
+            if pins.fixed_for(rules, c["id"], ext[c["id"]].get("host")):
+                continue
             ext[c["id"]]["mode"] = mode
     setup.save_settings(st)
     setup.save_external(ext)
@@ -179,6 +192,12 @@ def build_args(b):
         return ["--report"], "Report – anstehende Updates"
     if a == "discover":
         return ["--discover"], "Server-Erkennung"
+    if a == "vulns":
+        return ["--vulns"], "Updates & Schwachstellen prüfen"
+    if a == "gbpush":
+        return ["--greenbone-push"], "Greenbone: Server übergeben"
+    if a == "gbscan":
+        return ["--greenbone-scan"], "Greenbone: Scan starten"
     if a == "cleanup":
         return ["--cleanup"] + check, "Snapshots aufräumen"
     if a == "selfupdate":
@@ -487,7 +506,58 @@ def settings_get():
             "apprise_url": notifier.APPRISE_URL, "apprise_ready": bool(s.get("apprise_password")),
             "notify_on": s.get("notify_on"), "snapshot_retention_days": int(s.get("snapshot_retention_days") or 7),
             "update_repo": s.get("update_repo") or "", "update_ref": s.get("update_ref") or "latest",
-            "update_token_set": bool(s.get("update_token"))}
+            "update_token_set": bool(s.get("update_token")),
+            "greenbone": {"enabled": bool(s.get("greenbone_enabled")), "mode": s.get("greenbone_mode") or "tls",
+                          "host": s.get("greenbone_host") or "", "port": s.get("greenbone_port") or "",
+                          "ssh": s.get("greenbone_ssh") or "", "ssh_cmd": s.get("greenbone_ssh_cmd") or "",
+                          "socket": s.get("greenbone_socket") or "", "user": s.get("greenbone_user") or "",
+                          "password_set": bool(s.get("greenbone_password"))}}
+
+
+def greenbone_save(s, g):
+    """Greenbone-Einstellungen prüfen und in settings übernehmen."""
+    mode = g.get("mode") or "tls"
+    if mode not in ("tls", "ssh", "socket"):
+        raise ValueError("Greenbone: Verbindungsart ungültig")
+    host, port = str(g.get("host") or "").strip(), str(g.get("port") or "").strip()
+    ssh, cmd = str(g.get("ssh") or "").strip(), str(g.get("ssh_cmd") or "").strip()
+    sock, user = str(g.get("socket") or "").strip(), str(g.get("user") or "").strip()
+    if host and not re.fullmatch(r"[A-Za-z0-9_.:-]+", host):
+        raise ValueError("Greenbone: Adresse ungültig")
+    if port and not (port.isdigit() and 0 < int(port) < 65536):
+        raise ValueError("Greenbone: Port ungültig")
+    if ssh and not re.fullmatch(r"[A-Za-z0-9_.-]+@[A-Za-z0-9_.:-]+", ssh):
+        raise ValueError("Greenbone: SSH-Ziel im Format benutzer@host")
+    if len(cmd) > 300 or "\n" in cmd:
+        raise ValueError("Greenbone: Befehl zu lang")
+    if sock and not re.fullmatch(r"/[A-Za-z0-9_./-]+", sock):
+        raise ValueError("Greenbone: Socket-Pfad ungültig")
+    if user and not re.fullmatch(r"[A-Za-z0-9_.@-]+", user):
+        raise ValueError("Greenbone: Benutzername ungültig")
+    if g.get("enabled") and mode == "tls" and not host:
+        raise ValueError("Greenbone: Adresse fehlt")
+    if g.get("enabled") and mode == "ssh" and not ssh:
+        raise ValueError("Greenbone: SSH-Ziel fehlt")
+    s.update(greenbone_enabled=bool(g.get("enabled")), greenbone_mode=mode, greenbone_host=host,
+             greenbone_port=port, greenbone_ssh=ssh, greenbone_ssh_cmd=cmd, greenbone_socket=sock, greenbone_user=user)
+    if g.get("password"):
+        s["greenbone_password"] = str(g["password"])
+
+
+def greenbone_test(b):
+    r = subprocess.run([sys.executable, "-I", os.path.join(BASE, "scripts", "vulns.py"), "--greenbone-test"],
+                       capture_output=True, text=True, timeout=90)
+    if r.returncode == 0:
+        return {"ok": True, "message": r.stdout.strip()[:300]}
+    return {"ok": False, "message": ((r.stderr.strip().splitlines() or ["unbekannter Fehler"])[-1])[:300]}
+
+
+def vulns_get():
+    try:
+        with open(os.path.join(BASE, "status", "vulns.json")) as f:
+            return f.read()
+    except OSError:
+        return "{}"
 
 
 def settings_save(b):
@@ -523,6 +593,8 @@ def settings_save(b):
         s["update_ref"] = ref
     if b.get("update_token") is not None and b.get("update_token") != "":
         s["update_token"] = "" if b["update_token"] == "-" else str(b["update_token"]).strip()
+    if isinstance(b.get("greenbone"), dict):
+        greenbone_save(s, b["greenbone"])
     tmp = SETTINGS_FILE + ".tmp"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(s, f, indent=2, ensure_ascii=False)
@@ -816,37 +888,62 @@ def stats(months=6):
 GH_CACHE = {"t": 0, "key": None, "data": None}
 
 
-def _gh_latest(repo, ref, token):
-    """Neueste Version auf GitHub (Release-Tag bzw. ansible/VERSION im Branch), 1 Stunde zwischengespeichert."""
-    key = (repo, ref)
-    if GH_CACHE["key"] == key and time.time() - GH_CACHE["t"] < 3600:
-        return GH_CACHE["data"]
+def _gh_error(e):
+    """Verständliche Meldung zu einem fehlgeschlagenen GitHub-Abruf."""
+    code = getattr(e, "code", None)
+    if code == 429 or (code == 403 and "rate limit" in str(e).lower()):
+        return "GitHub-Abfragelimit erreicht. Bitte in etwa einer Stunde erneut versuchen oder einen Token eintragen."
+    if code == 404:
+        return "Repository, Branch oder ansible/VERSION nicht gefunden. Schreibweise prüfen, bei privatem Repository einen Token eintragen."
+    if code in (401, 403):
+        return f"GitHub verweigert den Zugriff (HTTP {code}). Token prüfen."
+    return f"GitHub nicht erreichbar: {e}"
+
+
+def _gh_latest(repo, ref, token, fresh=False):
+    """Neueste Version auf GitHub (Release-Tag bzw. ansible/VERSION im Branch).
+    1 Stunde zwischengespeichert (Fehler 5 Min.); fresh = neu fragen, höchstens alle 15 Sekunden.
+    Ohne Token über github.com/raw.githubusercontent.com, weil api.github.com nur 60 Abfragen je Stunde erlaubt."""
+    key = (repo, ref, bool(token))
+    old = GH_CACHE["data"]
+    keep = 15 if fresh else 3600 if (old or {}).get("ok") else 300
+    if GH_CACHE["key"] == key and time.time() - GH_CACHE["t"] < keep:
+        return old
     import urllib.request
-    hdr = {"User-Agent": "ansible-patch-selfupdate", "Accept": "application/vnd.github+json"}
-    if token:
-        hdr["Authorization"] = "Bearer " + token
+
+    def get(url, **hdr):
+        h = {"User-Agent": "ansible-patch-selfupdate", "Cache-Control": "no-cache", **hdr}
+        if token:
+            h["Authorization"] = "Bearer " + token
+        with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=10) as r:
+            return r.geturl(), r.read().decode()
     data = {"ok": False}
     try:
         if ref == "latest":
-            try:
-                with urllib.request.urlopen(urllib.request.Request(
-                        f"https://api.github.com/repos/{repo}/releases/latest", headers=hdr), timeout=10) as r:
-                    j = json.load(r)
-                data = {"ok": True, "version": j.get("tag_name", "").lstrip("v"), "tag": j.get("tag_name"),
-                        "notes": (j.get("body") or "")[:3000], "url": j.get("html_url"), "date": j.get("published_at")}
-            except urllib.error.HTTPError as e:
-                if e.code != 404:
-                    raise
-                ref = ""
+            if token:
+                try:
+                    j = json.loads(get(f"https://api.github.com/repos/{repo}/releases/latest")[1])
+                    data = {"ok": True, "version": j.get("tag_name", "").lstrip("v"), "tag": j.get("tag_name"),
+                            "notes": (j.get("body") or "")[:3000], "url": j.get("html_url"), "date": j.get("published_at")}
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+            else:   # leitet auf /releases/tag/<tag> um, ohne Releases auf /releases
+                url = get(f"https://github.com/{repo}/releases/latest")[0]
+                if "/releases/tag/" in url:
+                    tag = urllib.parse.unquote(url.split("/releases/tag/", 1)[1])
+                    data = {"ok": True, "version": tag.lstrip("v"), "tag": tag, "notes": "", "url": url}
+            ref = ""
         if not data["ok"]:
-            q = f"?ref={ref}" if ref else ""
-            hdr2 = dict(hdr, Accept="application/vnd.github.raw")
-            with urllib.request.urlopen(urllib.request.Request(
-                    f"https://api.github.com/repos/{repo}/contents/ansible/VERSION{q}", headers=hdr2), timeout=10) as r:
-                v = r.read().decode().strip()
-            data = {"ok": True, "version": v, "tag": ref or "Standard-Branch", "notes": "", "url": f"https://github.com/{repo}"}
+            if token:
+                v = get(f"https://api.github.com/repos/{repo}/contents/ansible/VERSION" + (f"?ref={ref}" if ref else ""),
+                        Accept="application/vnd.github.raw")[1]
+            else:
+                v = get(f"https://raw.githubusercontent.com/{repo}/{ref or 'HEAD'}/ansible/VERSION")[1]
+            data = {"ok": True, "version": v.strip(), "tag": ref or "Standard-Branch", "notes": "", "url": f"https://github.com/{repo}"}
     except Exception as e:  # noqa: BLE001
-        data = {"ok": False, "error": f"GitHub nicht erreichbar oder Repository privat/falsch: {e}"}
+        data = {"ok": False, "error": _gh_error(e)}
+    data["checked"] = datetime.datetime.now().strftime("%H:%M")
     GH_CACHE.update(t=time.time(), key=key, data=data)
     return data
 
@@ -876,12 +973,11 @@ def selfupdate_info(check=False):
         pass
     d = {"version": cur, "repo": s.get("update_repo") or "", "ref": s.get("update_ref") or "latest",
          "last": last, "backups": backups[:5], "latest": None}
-    if check:
-        GH_CACHE["t"] = 0
     if d["repo"]:
-        lt = _gh_latest(d["repo"], d["ref"], s.get("update_token") or "")
+        lt = _gh_latest(d["repo"], d["ref"], s.get("update_token") or "", fresh=check)
         if lt.get("ok"):
             lt["newer"] = _vtuple(lt.get("version")) > _vtuple(cur)
+            lt["older"] = _vtuple(lt.get("version")) < _vtuple(cur)
         d["latest"] = lt
     return d
 
@@ -1020,6 +1116,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(d, ensure_ascii=False))
             if path == "/api/whoami":
                 return self.send(200, json.dumps({"role": self.role, "viewer_set": bool(viewer_password())}))
+            if path == "/api/vulns":
+                return self.send(200, vulns_get())
             if path == "/api/stats":
                 q = urllib.parse.parse_qs(url.query)
                 return self.send(200, json.dumps(stats(q.get("months", ["6"])[0]), ensure_ascii=False))
@@ -1078,6 +1176,11 @@ class H(BaseHTTPRequestHandler):
                 return
             except Exception as e:  # noqa: BLE001
                 return self.send(400, json.dumps({"error": str(e) or type(e).__name__}, ensure_ascii=False))
+        if self.path == "/api/greenbone-test":
+            try:
+                return self.send(200, json.dumps(greenbone_test({}), ensure_ascii=False))
+            except Exception as e:  # noqa: BLE001
+                return self.send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
         if self.path == "/api/pause":
             try:
                 n = int(self.headers.get("Content-Length", 0))

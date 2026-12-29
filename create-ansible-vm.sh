@@ -190,7 +190,7 @@ if [[ $REPLACE -eq 1 && -z "$UPDATE_IP" ]]; then
       ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no "${VM_USER}@${OLD_IP}" \
         "sudo tar -czf - -C / --ignore-failed-read \
            root/.ssh/id_ed25519 root/.ssh/id_ed25519.pub root/.ssh/known_hosts \
-           opt/ansible-patch/servers.json opt/ansible-patch/external.json opt/ansible-patch/discover.conf opt/ansible-patch/PAUSE opt/ansible-patch/schedule.json opt/ansible-patch/settings.json \
+           opt/ansible-patch/servers.json opt/ansible-patch/external.json opt/ansible-patch/discover.conf opt/ansible-patch/PAUSE opt/ansible-patch/schedule.json opt/ansible-patch/settings.json opt/ansible-patch/rules.json opt/ansible-patch/hostopts.json \
            opt/ansible-patch/inventory opt/ansible-patch/status opt/ansible-ui home/ansible/meinkey \
            etc/ssh/sshd_config.d/01-password-login.conf 2>/dev/null" \
         > "$TMP/old-vm.tgz" || true

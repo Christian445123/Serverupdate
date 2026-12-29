@@ -1,6 +1,7 @@
 ---
 # =====================================================================
-#  Patch-Welle für Linux-VMs/LXCs + deren Docker-Container (Wochen 1–3)
+#  Patch-Welle für Linux-VMs/LXCs + deren Docker-Container und
+#  Windows-Server (Gruppe windows, OpenSSH) – Wochen 1–3
 #
 #  Aufruf:  ansible-playbook playbooks/patch-week.yml -e patch_week=1
 #           ansible-playbook playbooks/patch-week.yml -e patch_week=manual -e patch_limit=server1
@@ -27,7 +28,7 @@
         notify_body: "Gäste: {{ groups[('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week)))] | default([]) | join(', ') }}"
 
 - name: "Patch-Woche {{ patch_week }} – Gäste aktualisieren"
-  hosts: "{{ ('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week))) ~ ((':&' ~ patch_limit) if (patch_limit | default('') | length > 0) else '') }}"
+  hosts: "{{ ('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week))) ~ ':!windows' ~ ((':&' ~ patch_limit) if (patch_limit | default('') | length > 0) else '') }}"
   gather_facts: true
   become: "{{ guest_become | default(false) }}"     # Benutzer != root -> sudo
   serial: "{{ patch_serial | default('25%') }}"
@@ -270,6 +271,203 @@
             install: "{{ _t_inst | int - _t_snap | int }}"
             docker: "{{ _t_docker | int - _t_inst | int }}"
             reboot_check: "{{ _t_end | int - _t_docker | int }}"
+
+- name: "Patch-Woche {{ patch_week }} – Windows-Server aktualisieren"
+  # Windows-Server sind zusätzlich in der Gruppe "windows" (Erkennung über den
+  # Proxmox-OS-Typ win*, externe über setup-servers --external).
+  # Verbindung: OpenSSH (eingebaut ab Windows Server 2019) mit dem Key der Ansible-VM,
+  # Standard-Shell PowerShell. Updates über ansible.windows.win_updates.
+  hosts: "{{ ('patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual' if (patch_week | string) == 'server' else ('patch_manual' if (patch_week | string) == 'manual' else ('patch_web_' ~ (patch_week | string)[-1] if (patch_week | string) is match('web[123]$') else 'patch_week_' ~ patch_week))) ~ ':&windows' ~ ((':&' ~ patch_limit) if (patch_limit | default('') | length > 0) else '') }}"
+  gather_facts: true
+  become: false
+  serial: "{{ patch_serial | default('25%') }}"
+  max_fail_percentage: "{{ patch_max_fail_percentage | default(0) }}"
+  order: inventory
+
+  pre_tasks:
+    - name: Abbruch angefordert? (Datei STOP vom Panel / patchweek --stop)
+      ansible.builtin.meta: end_play
+      when: lookup('ansible.builtin.fileglob', playbook_dir ~ '/../STOP') | length > 0
+
+    - name: Zweiter Versuch – nur die übersprungenen Server
+      ansible.builtin.meta: end_host
+      when:
+        - patch_only | default('') | length > 0
+        - inventory_hostname not in (patch_only | split(','))
+
+    # hostopts.json: "hold" = KB-Nummern, die NICHT installiert werden (z. B. "kb5034439")
+    - name: Server-Optionen laden, Zeitmessung starten
+      ansible.builtin.set_fact:
+        _t0: "{{ now().timestamp() | int }}"
+        _hostopts: "{{ ((lookup('ansible.builtin.file', playbook_dir ~ '/../hostopts.json', errors='ignore') | default('{}', true)) | from_json).get(inventory_hostname, {}) }}"
+
+    - name: Ausnahme-Tag heute?
+      ansible.builtin.set_fact:
+        _skip_today: >-
+          {% set t = now().strftime('%Y-%m-%d') %}{% set ns = namespace(hit=false) %}{% for e in _hostopts.skip | default([]) %}{% set p = (e | string).split('..') %}{% if (p | length == 1 and p[0] == t) or (p | length == 2 and p[0] <= t <= p[1]) %}{% set ns.hit = true %}{% endif %}{% endfor %}{{ ns.hit }}
+
+    - name: Ausnahme-Tag – Server heute auslassen (gilt nicht für „Jetzt updaten“)
+      when: _skip_today | bool and (patch_week | string) != 'server'
+      block:
+        - name: Ergebnis „ausgelassen“ merken
+          ansible.builtin.set_fact:
+            patch_result: "{{ inventory_hostname }}: ausgelassen (Ausnahme-Tag)"
+            patch_data: {skipped: true, packages: 0, reboot: "no"}
+        - name: Server auslassen
+          ansible.builtin.meta: end_host
+
+  tasks:
+    - name: Nur Windows
+      ansible.builtin.assert:
+        that: ansible_facts.os_family == 'Windows'
+        fail_msg: "{{ inventory_hostname }} ist in der Gruppe windows, meldet aber {{ ansible_facts.os_family }}."
+
+    - name: Aktualisieren (mit Hänger-Erkennung)
+      # Windows-Updates dauern länger als apt -> eigenes Limit (Standard 90 Min.)
+      timeout: "{{ (patch_retry_timeout | default(600)) if (patch_retry | default(false) | bool) else (win_hang_timeout | default(5400)) }}"
+      block:
+        - name: "[Windows] Ausstehende Updates suchen"
+          ansible.windows.win_updates:
+            state: searched
+            category_names: "{{ win_update_categories }}"
+            reject_list: "{{ _hostopts.hold | default([]) }}"
+            skip_optional: true
+          register: _win_search
+          check_mode: false
+
+        - name: Anzahl Updates
+          ansible.builtin.set_fact:
+            pending_count: "{{ _win_search.found_update_count | default(0) }}"
+            _win_titles: "{{ _win_search.updates | default({}) | dict2items | map(attribute='value.title') | list }}"
+            _t_upd: "{{ now().timestamp() | int }}"
+
+        - name: "[Windows] Gefundene Updates"
+          ansible.builtin.debug:
+            msg: "{{ _win_titles }}"
+          when: _win_titles | length > 0
+
+        - name: Sicherung vor Update (Snapshot/vzdump, nur Proxmox-VMs)
+          ansible.builtin.include_tasks: ../tasks/pre_update_backup.yml
+          when:
+            - pending_count | int > 0
+            - not ansible_check_mode
+            - (pre_update_method | default('snapshot')) != 'none'
+            - not (external_server | default(false) | bool)
+
+        - name: Zeit nach Sicherung
+          ansible.builtin.set_fact:
+            _t_snap: "{{ now().timestamp() | int }}"
+
+        - name: "[Windows] Updates installieren (startet bei Bedarf neu und macht weiter)"
+          ansible.windows.win_updates:
+            state: installed
+            category_names: "{{ win_update_categories }}"
+            reject_list: "{{ _hostopts.hold | default([]) }}"
+            skip_optional: true
+            reboot: "{{ reboot_allowed | bool }}"
+            reboot_timeout: "{{ win_reboot_timeout | default(3600) }}"
+          register: _win_inst
+          when: pending_count | int > 0
+
+        - name: Zeit nach Installation
+          ansible.builtin.set_fact:
+            _t_inst: "{{ now().timestamp() | int }}"
+            _win_failed: "{{ _win_inst.failed_update_count | default(0) | int }}"
+            _guest_needs_reboot: "{{ _win_inst.reboot_required | default(false) | bool }}"
+
+        - name: "[Windows] Hängender Neustart von früher? (Pending Reboot)"
+          ansible.windows.win_powershell:
+            script: |
+              $Ansible.Changed = $false
+              $p = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                   (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+              $p
+          register: _win_pending
+          check_mode: false
+
+        - name: Neustart-Status zusammenfassen
+          ansible.builtin.set_fact:
+            _guest_needs_reboot: "{{ (_guest_needs_reboot | bool) or (_win_pending.output | default([false]) | first | bool) }}"
+
+        - name: "[Windows] Neustart durchführen (falls noch offen)"
+          ansible.windows.win_reboot:
+            reboot_timeout: "{{ win_reboot_timeout | default(3600) }}"
+            msg: "Neustart nach Patch-Woche {{ patch_week }}"
+          when:
+            - (_guest_needs_reboot | bool)
+            - reboot_allowed | bool
+          register: _win_reboot
+
+        - name: Nach dem Neustart nichts mehr offen
+          ansible.builtin.set_fact:
+            _win_rebooted: "{{ (_win_inst.rebooted | default(false) | bool) or (_win_reboot is changed) }}"
+            _guest_needs_reboot: "{{ (_guest_needs_reboot | bool) and not (reboot_allowed | bool) }}"
+
+        - name: Fehlgeschlagene Updates melden
+          ansible.builtin.fail:
+            msg: "{{ _win_failed }} Windows-Update(s) fehlgeschlagen – Details im Log (Ereignisanzeige / WindowsUpdate.log)."
+          when: _win_failed | int > 0
+      rescue:
+        - name: Hänger erkannt?
+          ansible.builtin.set_fact:
+            _hang: "{{ (ansible_failed_result.msg | default('')) is search('expected time frame|[Tt]imed out|[Tt]imeout') }}"
+
+        - name: Server merken, um ihn am Ende noch einmal zu versuchen
+          ansible.builtin.lineinfile:
+            path: "{{ playbook_dir }}/../status/retry-hosts.txt"
+            line: "{{ inventory_hostname }}"
+            create: true
+            mode: "0644"
+          delegate_to: localhost
+          vars: {ansible_shell_type: sh}
+          check_mode: false
+          when: _hang | bool and not (patch_retry | default(false) | bool)
+
+        - name: Server für diesen Durchgang beenden
+          ansible.builtin.meta: end_host
+          when: _hang | bool and not (patch_retry | default(false) | bool)
+
+        - name: Fehler weitergeben
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }}: {{ 'hängt auch beim zweiten Versuch – abgebrochen' if (_hang | bool) else 'Windows-Update fehlgeschlagen' }}
+              ({{ ansible_failed_task.name | default('?') }}):
+              {{ ansible_failed_result.msg | default('') | truncate(300) }}
+
+    - name: Hinweis – Neustart ausstehend, aber nicht erlaubt
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} benötigt einen Neustart (reboot_allowed=false) – manuell einplanen!"
+      when: _guest_needs_reboot | bool
+
+    - name: Funktionsprüfung
+      ansible.builtin.include_tasks: ../tasks/health_check_windows.yml
+
+    - name: Ergebnis merken
+      ansible.builtin.set_fact:
+        _t_end: "{{ now().timestamp() | int }}"
+        patch_result: >-
+          {{ inventory_hostname }}: {{ pending_count }} Windows-Updates,
+          Sicherung={{ pre_update_snapshot | default('-') }},
+          Reboot={{ 'ja' if (_win_rebooted | bool) else ('AUSSTEHEND' if (_guest_needs_reboot | bool) else 'nein') }}
+
+    - name: Daten für Panel/Statistik
+      ansible.builtin.set_fact:
+        patch_data:
+          packages: "{{ pending_count | int }}"
+          updates: "{{ _win_titles | default([]) }}"
+          snapshot: "{{ pre_update_snapshot | default('') }}"
+          reboot: "{{ 'done' if (_win_rebooted | bool) else ('pending' if (_guest_needs_reboot | bool) else 'no') }}"
+          os: "{{ ansible_facts.distribution | default('Windows') }} {{ ansible_facts.distribution_version | default('') }}"
+          kernel: "{{ ansible_facts.kernel | default('') }}"
+          os_family: windows
+          holds: "{{ _hostopts.hold | default([]) }}"
+          duration: "{{ _t_end | int - _t0 | int }}"
+          steps:
+            apt_update: "{{ _t_upd | int - _t0 | int }}"
+            snapshot: "{{ _t_snap | int - _t_upd | int }}"
+            install: "{{ _t_inst | int - _t_snap | int }}"
+            docker: 0
+            reboot_check: "{{ _t_end | int - _t_inst | int }}"
 
 - name: "Patch-Woche {{ patch_week }} – Abschluss"
   hosts: localhost

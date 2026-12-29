@@ -5,7 +5,7 @@
 #  Optional: -e snapshot_retention_days=14
 # =====================================================================
 - name: Pre-Update-Snapshots aufräumen
-  hosts: patch_week_1:patch_week_2:patch_week_3:patch_manual
+  hosts: patch_week_1:patch_week_2:patch_week_3:patch_web:patch_manual
   gather_facts: false
   serial: 5
 

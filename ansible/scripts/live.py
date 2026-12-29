@@ -44,16 +44,39 @@ echo "@@HIST"
 $S grep -E '^(Start-Date|Commandline|End-Date)' /var/log/apt/history.log 2>/dev/null | tail -n 3
 """
 
+# Windows-Server (Gruppe "windows"): gleiche Abschnitte, per PowerShell ermittelt
+REMOTE_WIN = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$up = [int]((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalSeconds
+"@@UPTIME $up"
+$rb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+"@@REBOOT " + $(if ($rb) { 'ja' } else { 'nein' })
+"@@PROCS"
+Get-Process TiWorker,TrustedInstaller,wuauclt,MoUsoCoreWorker,UsoClient | Select-Object -First 8 | ForEach-Object { "{0} {1} {2}" -f $_.Id, [int]((Get-Date) - $_.StartTime).TotalSeconds, $_.ProcessName }
+"@@LOG"
+Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'} -MaxEvents 15 | Sort-Object TimeCreated | ForEach-Object { $m = ($_.Message -replace '\s+', ' '); "{0:yyyy-MM-dd HH:mm} {1}" -f $_.TimeCreated, $m.Substring(0, [Math]::Min(180, $m.Length)) }
+"@@HIST"
+Get-HotFix | Where-Object InstalledOn | Sort-Object InstalledOn -Descending | Select-Object -First 3 | ForEach-Object { "{0} installiert {1:yyyy-MM-dd}" -f $_.HotFixID, $_.InstalledOn }
+"""
+
+
+def _win_cmd():
+    import base64
+    return ("powershell -NoProfile -NonInteractive -EncodedCommand "
+            + base64.b64encode(REMOTE_WIN.encode("utf-16-le")).decode())
+
 
 def _hosts():
     """Alle Hosts mit Variablen aus inventory/hosts.yml + external.yml (inkl. Untergruppen)."""
     out = {}
 
-    def walk(group):
+    def walk(group, gname=""):
         for name, hv in ((group or {}).get("hosts") or {}).items():
             out.setdefault(name, {}).update(hv or {})
-        for sub in ((group or {}).get("children") or {}).values():
-            walk(sub)
+            if gname == "windows":
+                out[name]["_win"] = True
+        for sname, sub in ((group or {}).get("children") or {}).items():
+            walk(sub, sname)
 
     for f in ("hosts.yml", "external.yml"):
         try:
@@ -74,7 +97,7 @@ def host_vars(name):
 
 
 def ssh_cmd(hv):
-    user = hv.get("ansible_user", "root")
+    user = hv.get("ansible_user", "Administrator" if hv.get("_win") else "root")
     host = hv.get("ansible_host") or ""
     if not re.fullmatch(r"[A-Za-z0-9_.:-]+", str(host)) or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(user)):
         raise ValueError("ungültige Adresse im Inventar")
@@ -90,7 +113,10 @@ def server_state(name):
     hv = host_vars(name)
     t0 = time.time()
     try:
-        r = subprocess.run(ssh_cmd(hv) + ["sh -s"], input=REMOTE, capture_output=True, text=True, timeout=15)
+        if hv.get("_win"):
+            r = subprocess.run(ssh_cmd(hv) + [_win_cmd()], capture_output=True, text=True, timeout=25)
+        else:
+            r = subprocess.run(ssh_cmd(hv) + ["sh -s"], input=REMOTE, capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
         return {"reachable": False, "error": "Zeitüberschreitung (Server startet neu oder ist nicht erreichbar)"}
     if r.returncode == 255:
@@ -109,7 +135,7 @@ def server_state(name):
         elif sec in data:
             data[sec].append(line)
     data.update(reachable=True, ms=int((time.time() - t0) * 1000), ip=hv.get("ansible_host"))
-    data["busy"] = any(re.search(r"apt-get|/usr/bin/apt|dpkg", p) for p in data["procs"])
+    data["busy"] = any(re.search(r"apt-get|/usr/bin/apt|dpkg|TiWorker|TrustedInstaller|MoUsoCoreWorker", p) for p in data["procs"])
     return data
 
 

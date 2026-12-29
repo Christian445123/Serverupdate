@@ -56,6 +56,10 @@ main{padding:28px 34px 60px;max-width:1400px;width:100%}
 .nodot::before{display:none}
 .badge{font-size:11px;padding:1px 7px;border-radius:6px;background:var(--card2);color:var(--mut);border:1px solid var(--line);text-transform:uppercase;letter-spacing:.04em}
 .mut{color:var(--mut)}.dim{color:var(--dim)}.r{text-align:right}
+.lv-kritisch{background:var(--errbg);color:var(--err)}.lv-hoch{background:var(--warnbg);color:var(--warn)}.lv-mittel{background:var(--infobg);color:var(--info)}.lv-niedrig,.lv-unbekannt,.lv-keine{background:var(--card2);color:var(--mut)}
+tr.vu{cursor:pointer}tr.vu:hover td{background:var(--card2)}tr.vud td{background:var(--card2);padding:10px 14px}
+.vul{display:grid;grid-template-columns:auto 1fr auto;gap:4px 12px;align-items:baseline;font-size:13px}.vul .cv{font-size:11.5px;color:var(--mut);grid-column:2/4}
+.vul .cv a{color:var(--mut)}.vul .cv a.kev{color:var(--err);font-weight:600}
 button,.btn{font:inherit;font-weight:600;border:1px solid transparent;border-radius:9px;padding:8px 14px;cursor:pointer;background:var(--acc);color:#04201d;transition:filter .15s,background .15s,opacity .15s;display:inline-flex;align-items:center;gap:7px}
 button:hover{filter:brightness(1.08)}button:disabled{opacity:.4;cursor:not-allowed;filter:none}
 .ghost{background:var(--card2);color:var(--txt);border-color:var(--line2)}.ghost:hover{background:#1f2834}
@@ -162,7 +166,7 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut)}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .tip{position:fixed;z-index:60;pointer-events:none;background:var(--card2);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font-size:12.5px;box-shadow:var(--shadow);white-space:nowrap}
 .tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
-.ro [data-upd],.ro .dots,.ro #save,.ro #discard,.ro #rbStop,.ro nav a[data-t=settings],.ro nav a[data-t=run],.ro #snRead,.ro #snClean,.ro [data-rb],.ro #rf{display:none!important}
+.ro [data-upd],.ro .dots,.ro #save,.ro #discard,.ro #rbStop,.ro nav a[data-t=settings],.ro nav a[data-t=run],.ro #snRead,.ro #snClean,.ro #vuRun,.ro #vuGb,.ro [data-rb],.ro #rf{display:none!important}
 </style></head><body>
 <div class="app">
 <aside>
@@ -171,6 +175,7 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
  <nav>
   <a href="#overview" data-t="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Übersicht</a>
   <a href="#servers" data-t="servers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Server &amp; Plan<span class="cnt" id="navErr" hidden></span></a>
+  <a href="#vulns" data-t="vulns"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M12 8v5M12 16h.01"/></svg>Schwachstellen<span class="cnt" id="navVu" hidden></span></a>
   <a href="#plan" data-t="plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/></svg>Zeitplan</a>
   <a href="#run" data-t="run"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 4v16l13-8z"/></svg>Updates starten</a>
   <a href="#live" data-t="live"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Live vom Server</a>
@@ -285,6 +290,18 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
   <div class="card"><div class="ch"><h2 id="hlTitle">Log</h2></div><div class="term" id="hlog" style="height:70vh"><span class="dim">Lauf links auswählen.</span></div></div>
  </div>
 </section>
+<!-- Schwachstellen -->
+<section id="s-vulns" hidden>
+ <div class="head"><div><h1>Updates &amp; Schwachstellen</h1><p>Welche Updates auf jedem Server ausstehen, welche davon kritisch sind und was Greenbone gefunden hat. Täglich 06:15 automatisch.</p></div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mut" id="vuInfo"></span>
+   <label class="mut" style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="vuCrit"> nur kritisch/hoch</label>
+   <input type="text" id="vuQ" placeholder="Server, Paket oder CVE …" style="width:200px">
+   <button class="ghost" id="vuGb" hidden>Greenbone-Scan starten</button><button id="vuRun">Jetzt prüfen</button></div></div>
+ <div class="grid tiles" id="vuTiles"></div>
+ <div class="card" style="margin-top:16px"><div style="overflow:auto"><table><thead><tr><th>Server</th><th>Ausstehend</th><th>Sicherheit</th><th>Einstufung</th><th>Aktiv ausgenutzt</th><th>Greenbone</th><th>Neustart</th><th>Stand</th></tr></thead><tbody id="vub"></tbody></table></div></div>
+ <p class="dim" style="font-size:12px;margin-top:12px" id="vuSrc"></p>
+ <p class="dim" style="font-size:12px">Einstufung: <b>kritisch</b> = CVSS ≥ 9, Microsoft „Critical“ oder aktiv ausgenutzt (CISA-KEV / Microsoft „Exploited“), <b>hoch</b> = CVSS ≥ 7 bzw. „Important“. Quellen: OSV.dev (Debian/Ubuntu), dnf updateinfo (RHEL-Familie), Microsoft Security Update Guide, CISA KEV, Greenbone.</p>
+</section>
 <!-- Statistik -->
 <section id="s-stats" hidden>
  <div class="head"><div><h1>Statistik</h1><p>Updates, Fehler und Dauer je Server. So siehst du, welcher Server lange braucht und woran es liegt.</p></div>
@@ -335,6 +352,19 @@ textarea{font:12.5px ui-monospace,Consolas,monospace;background:var(--bg);color:
   <label for="sRet">Aufbewahrung (Tage)</label><input type="number" id="sRet" min="1" max="90" style="width:110px">
   <div class="hint">Ältere Pre-Update-Snapshots löscht der Aufräum-Lauf (So 03:00). Snapshots belegen Speicher auf dem Proxmox-Storage.</div>
   <span></span><div><button id="sSave">Speichern</button></div>
+ </div></div>
+ <div class="card" style="margin-top:16px"><div class="ch"><h2>Greenbone / OpenVAS</h2><span id="gbState"></span></div><div class="cb form">
+  <label for="gbOn">Abgleich</label><select id="gbOn" style="width:220px"><option value="0">aus</option><option value="1">an (bei jeder Prüfung)</option></select>
+  <label for="gbMode">Verbindung</label><select id="gbMode" style="width:320px"><option value="tls">GMP über TLS (Port 9390)</option><option value="ssh">SSH zum Greenbone-Host + gvmd-Socket</option><option value="socket">gvmd-Socket in dieser VM</option></select>
+  <label for="gbHost" class="gb-tls">Adresse / Port</label><div class="gb-tls" style="display:flex;gap:8px;max-width:520px"><input type="text" id="gbHost" placeholder="z. B. 192.168.1.60" style="flex:1" autocomplete="off"><input type="number" id="gbPort" placeholder="9390" style="width:100px"></div>
+  <label for="gbSsh" class="gb-ssh">SSH-Ziel</label><input type="text" id="gbSsh" class="gb-ssh" placeholder="root@192.168.1.60" autocomplete="off">
+  <label for="gbCmd" class="gb-ssh">Befehl dort</label><input type="text" id="gbCmd" class="gb-ssh" placeholder="socat - UNIX-CONNECT:/run/gvmd/gvmd.sock" autocomplete="off">
+  <div class="hint gb-ssh">Der SSH-Key der Ansible-VM muss auf dem Greenbone-Host eingetragen sein. Bei den Docker-Containern von Greenbone liegt der Socket im Volume, auf dem Host <code>socat</code> installieren und als Befehl z. B. <code>socat - UNIX-CONNECT:/var/lib/docker/volumes/greenbone-community-edition_gvmd_socket_vol/_data/gvmd.sock</code> eintragen.</div>
+  <label for="gbSock" class="gb-socket">Socket-Pfad</label><input type="text" id="gbSock" class="gb-socket" placeholder="/run/gvmd/gvmd.sock" autocomplete="off">
+  <label for="gbUser">GMP-Benutzer</label><input type="text" id="gbUser" placeholder="admin" style="width:220px" autocomplete="off">
+  <label for="gbPw">GMP-Passwort</label><input type="password" id="gbPw" autocomplete="new-password" placeholder="leer lassen = unverändert">
+  <div class="hint">Geholt werden die Ergebnisse des jeweils letzten Berichts jeder Aufgabe (Schweregrad &gt; 0, QoD ≥ 70) und den Servern über die IP zugeordnet. „Server übergeben“ legt in Greenbone das Ziel „Patch-Management (automatisch)“ mit allen Server-IPs und die Aufgabe „Patch-Management Scan“ (Full and fast) an.</div>
+  <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="gbSave">Speichern</button><button class="ghost" id="gbTest">Verbindung testen</button><button class="ghost" id="gbPush">Server an Greenbone übergeben</button></div>
  </div></div>
  <div class="card" style="margin-top:16px"><div class="ch"><h2>System aktualisieren</h2><span id="suState"></span></div><div class="cb form">
   <label>Installiert</label><div><b id="suVer">–</b> <span class="dim" id="suLast"></span></div>
@@ -397,7 +427,7 @@ async function loadOverview(force){
  const items=[1,2,3,4].map(w=>({w,k:String(w),t:nr['week_'+w]})).concat([1,2,3].filter(n=>cnt['web'+n]).map(n=>({w:'W'+n,k:'web'+n,t:nr['web_'+n]}))).filter(x=>x.t).sort((a,b)=>new Date(a.t)-new Date(b.t));
  const lbl={'1':'Welle 1 · Pilot / Test','2':'Welle 2 · Unkritisch','3':'Welle 3 · Kritisch (einzeln)','4':'Welle 4 · Proxmox-Hosts','web1':'Webserver · Abschnitt 1','web2':'Webserver · Abschnitt 2','web3':'Webserver · Abschnitt 3'};
  $('#nextList').innerHTML=items.map((x,i)=>`<div class="li ${i?'':'next'}"><div class="wk">${x.w}</div><div><div class="name">${lbl[x.k]}</div><div class="sub">${cnt[x.k]??0} Server</div></div><div class="when"><div>${fdt(x.t)}</div><div class="sub">${rel(x.t)}</div></div></div>`).join('')||'<div class="empty">Keine Termine</div>';
- 
+
  const runs=(OV.last_runs||[]).slice(0,6);
  $('#lastList').innerHTML=runs.map(r=>`<div class="li"><span class="pill ${r.result==='ok'?'p-ok':r.result==='stopped'?'p-warn':'p-err'} nodot" style="width:62px;justify-content:center">${r.result==='ok'?'OK':r.result==='stopped'?'Stopp':'Fehler'}</span><div><div class="name">${esc(r.run)}${r.check?' <span class="badge">Test</span>':''}</div><div class="sub">Dauer ${dur(r.start,r.end)}</div></div><div class="when"><div>${fdt(r.start)}</div><div class="sub">${rel(r.start)}</div></div></div>`).join('')||'<div class="empty">Noch keine Läufe</div>';
  const at=(OV.servers||[]).filter(x=>(x.last&&x.last.status!=='ok')||(x.last&&x.last.reboot==='pending')||(!x.key_ok&&x.mode!=='never'));
@@ -413,7 +443,7 @@ $('#pause').onchange=async e=>{const on=e.target.checked;
  try{await api('api/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on})});toast(on?'Change-Freeze aktiv':'Change-Freeze aufgehoben');loadOverview()}catch(x){toast(x.message,1);e.target.checked=!on}};
 
 /* ---------- Server & Plan ---------- */
-let rows=[],orig={},filt='all',loadingSrv=false,WEB={WEB_SCHEDULE:'own',WEB_WEEK:'2'};const key=r=>r.kind+':'+r.id;
+let RULEW=[],rows=[],orig={},filt='all',loadingSrv=false,WEB={WEB_SCHEDULE:'own',WEB_WEEK:'2'};const key=r=>r.kind+':'+r.id;
 function renderServers(){const q=$('#q').value.toLowerCase();const tb=$('#tb');
  if(!rows.length){tb.innerHTML='<tr><td colspan="7" class="empty">Keine Server gefunden</td></tr>';return}
  const wl=n=>WEB.WEB_SCHEDULE==='night'?`alle Abschnitte mit Welle ${WEB.WEB_WEEK}`:WEB.WEB_SCHEDULE==='weekly'?`läuft mit Welle ${n}`:'eigener Termin im Zeitplan';
@@ -423,16 +453,17 @@ function renderServers(){const q=$('#q').value.toLowerCase();const tb=$('#tb');
   .filter(r=>filt==='all'||(filt==='pve'&&r.kind==='pve')||(filt==='ext'&&r.kind==='ext')||(filt==='web'&&orig[key(r)].startsWith('web'))||(filt==='issue'&&(r.key_ok===false||(r.last&&r.last.status==='error')||r.new)));
   if(!list.length)continue;html+=`<tr class="grp"><td colspan="7">${gl} <span class="dim">· ${list.length}</span></td></tr>`;
   for(const r of list){const ch=orig[key(r)]!==r.mode;
-   const sel=r.self?'<span class="pill p-acc nodot">Welle 1 · Ansible-VM</span>':`<select data-k="${esc(key(r))}">${Object.entries(MODES).map(([k,v])=>`<option value="${k}" ${k==r.mode?'selected':''}>${v}</option>`).join('')}</select>`;
+   const sel=r.self?'<span class="pill p-acc nodot">Welle 1 · Ansible-VM</span>':r.fixed?`<span class="pill p-acc nodot" title="Feste Regel (rules.json) – kann im Panel nicht verschoben werden: ${esc(r.fixed)}">🔒 ${esc(MODES[r.mode]||r.mode)}</span><div class="sub">${esc(r.fixed)}</div>`:`<select data-k="${esc(key(r))}">${Object.entries(MODES).map(([k,v])=>`<option value="${k}" ${k==r.mode?'selected':''}>${v}</option>`).join('')}</select>`;
    const k=r.mode==='never'?'<span class="dim">–</span>':(r.key_ok===false?'<span class="pill p-err">fehlt</span>':(r.key_ok===null?'<span class="pill p-warn">neu</span>':'<span class="pill p-ok">ok</span>'));
    const nx=r.mode==='manual'?'<span class="dim">auf Befehl</span>':r.mode==='never'?'<span class="dim">–</span>':(r.next?`${esc(r.next)}`:'<span class="dim">–</span>');
-   html+=`<tr class="${ch?'changed':''}"><td><div class="name">${esc(r.name)} ${r.new?'<span class="pill p-warn nodot">neu</span>':''}</div><div class="sub"><span class="badge">${esc(r.type)}</span> ${esc(r.user)}</div>${optTags(r)}</td><td><code>${esc(r.ip)}</code></td><td>${sel}</td><td>${pillResult(r.last)}</td><td>${k}</td><td>${nx}</td><td class="r" style="white-space:nowrap">${r.self?'':`${r.mode!=='never'&&r.key_ok!==false?`<button class="ghost sm" data-upd="${esc(r.name)}" title="Diesen Server sofort aktualisieren (egal welche Welle)">Jetzt updaten</button> `:''}<button class="dots" data-menu="${esc(r.name)}" title="Weitere Aktionen">⋯</button>`}</td></tr>`}}
+   html+=`<tr class="${ch?'changed':''}"><td><div class="name">${esc(r.name)} ${r.new?'<span class="pill p-warn nodot">neu</span>':''}</div><div class="sub"><span class="badge">${esc(r.type)}</span>${r.os==='windows'?' <span class="badge">Windows</span>':''} ${esc(r.user)}</div>${optTags(r)}</td><td><code>${esc(r.ip)}</code></td><td>${sel}</td><td>${pillResult(r.last)}</td><td>${k}</td><td>${nx}</td><td class="r" style="white-space:nowrap">${r.self?'':`${r.mode!=='never'&&r.key_ok!==false?`<button class="ghost sm" data-upd="${esc(r.name)}" title="Diesen Server sofort aktualisieren (egal welche Welle)">Jetzt updaten</button> `:''}<button class="dots" data-menu="${esc(r.name)}" title="Weitere Aktionen">⋯</button>`}</td></tr>`}}
+ if(RULEW.length)html=RULEW.map(w=>`<tr><td colspan="7" style="color:var(--err);font-weight:600">⚠ Regelverstoß: ${esc(w)}</td></tr>`).join('')+html;
  tb.innerHTML=html||'<tr><td colspan="7" class="empty">Kein Server passt zum Filter</td></tr>';
  bindMenus('#tb');$$('#tb [data-upd]').forEach(b=>b.onclick=()=>srvAction('server',b.dataset.upd));$$('#tb select').forEach(s=>s.onchange=()=>{const r=rows.find(x=>key(x)===s.dataset.k);r.mode=s.value;s.closest('tr').classList.toggle('changed',orig[key(r)]!==r.mode);updSave()});updSave()}
 function updSave(){const c=rows.filter(r=>orig[key(r)]!==r.mode).length;$('#save').disabled=!c;$('#discard').hidden=!c;$('#save').textContent=c?`${c} Änderung${c>1?'en':''} speichern`:'Änderungen speichern'}
 async function loadServers(refresh){if(loadingSrv)return;loadingSrv=true;const tb=$('#tb');
  if(refresh||!rows.length)tb.innerHTML=`<tr><td colspan="7" class="empty"><span class="spin"></span>&nbsp; ${refresh?'Lese Proxmox neu aus … (kann bis zu 1 Minute dauern)':'Lade Server …'}</td></tr>`;
- try{const d=await api('api/servers'+(refresh?'?refresh=1':''));rows=d.servers;WEB=d.web||WEB;orig={};rows.forEach(x=>orig[key(x)]=x.mode);
+ try{const d=await api('api/servers'+(refresh?'?refresh=1':''));rows=d.servers;RULEW=d.rule_warnings||[];WEB=d.web||WEB;orig={};rows.forEach(x=>orig[key(x)]=x.mode);
   $('#p4').textContent='nächster Termin '+(d.proxmox_next||'–');$('#rd').textContent='Proxmox gelesen um '+d.read_at;renderServers();fillSrv()}
  catch(e){tb.innerHTML=`<tr><td colspan="7" style="color:var(--err);white-space:pre-wrap;padding:20px">Fehler beim Laden: ${esc(e.message)}</td></tr>`}
  finally{loadingSrv=false}}
@@ -474,6 +505,7 @@ $$('#s-run button[data-a]').forEach(b=>b.onclick=async()=>{const a=b.dataset.a,c
  const txt={auto:'die aktuelle Update-Welle',week:(body.week.startsWith('web')?'Webserver Abschnitt '+body.week.slice(-1):'Welle '+body.week),manual:body.server||'alle „nur manuell“-Server',report:'den Report',discover:'die Server-Erkennung',cleanup:'das Aufräumen der Snapshots'}[a];
  if(!check&&['auto','week','manual'].includes(a)&&!await ask('Update wirklich starten?',`${txt} wird JETZT aktualisiert. Server können dabei neu starten.`,'Jetzt patchen',true))return;
  try{await api('api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});toast('Lauf gestartet'+(check?' (Testlauf)':''));lastLen=-1;setTimeout(poll,400)}catch(e){toast(e.message,1)}});
+
 /* ---------- Verlauf ---------- */
 async function hist(){let rs;try{rs=await api('api/runs')}catch(e){$('#hb').innerHTML=`<tr><td colspan="4" style="color:var(--err)">${esc(e.message)}</td></tr>`;return}
  $('#hb').innerHTML=rs.length?rs.map(x=>`<tr data-i="${x.id}" style="cursor:pointer"><td><div class="name">${esc(x.run)}</div>${x.check?'<span class="badge">Testlauf</span>':''}</td><td>${fdt(x.start)}<div class="sub">${rel(x.start)}</div></td><td>${dur(x.start,x.end)}</td><td>${resPill(x.result)}</td></tr>`).join(''):'<tr><td colspan="4" class="empty">Noch keine Läufe</td></tr>';
@@ -683,7 +715,7 @@ function optTags(r){const h=r.hold||[],n=nextSkip(r);let t='';
  return t?`<div class="tags">${t}</div>`:''}
 function optDialog(name){const r=rows.find(x=>x.name===name)||{hold:[],skip:[]};const m=document.createElement('div');m.className='modal';
  m.innerHTML=`<div class="card" style="width:min(560px,94vw)"><h3>Optionen für ${esc(name)}</h3>
-  <p style="margin-bottom:6px"><b>Paket-Sperren</b> – diese Pakete werden nie automatisch aktualisiert (<code>apt-mark hold</code>). Ein Paket pro Zeile, z. B. <code>mariadb-server</code>, <code>docker-ce</code>, <code>linux-image-amd64</code>.</p>
+  ${r.os==='windows'?'<p style="margin-bottom:6px"><b>Update-Sperren</b> – diese Windows-Updates werden nie automatisch installiert. Eine KB-Nummer pro Zeile, z. B. <code>KB5034439</code>.</p>':'<p style="margin-bottom:6px"><b>Paket-Sperren</b> – diese Pakete werden nie automatisch aktualisiert (<code>apt-mark hold</code>). Ein Paket pro Zeile, z. B. <code>mariadb-server</code>, <code>docker-ce</code>, <code>linux-image-amd64</code>.</p>'}
   <textarea id="oHold" style="max-width:none;min-height:70px">${esc((r.hold||[]).join('\n'))}</textarea>
   <p style="margin:14px 0 6px"><b>Ausnahme-Tage</b> – an diesen Tagen wird der Server bei automatischen Läufen ausgelassen (z. B. Event, Urlaub). „Jetzt updaten“ geht trotzdem.</p>
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><input type="date" id="oFrom"><span class="dim">bis</span><input type="date" id="oTo"><button class="ghost sm" id="oAdd">Hinzufügen</button></div>
@@ -721,20 +753,23 @@ async function loadStats(){let d;try{d=await api('api/stats?months='+stMonths)}c
 $$('#stSeg button').forEach(b=>b.onclick=()=>{$$('#stSeg button').forEach(x=>x.classList.toggle('on',x===b));stMonths=+b.dataset.m;loadStats()});
 
 /* ---------- System aktualisieren / Nur-Lesen ---------- */
-async function loadSelfUpd(check){let d;try{d=await api('api/selfupdate'+(check?'?check=1':''))}catch(e){$('#suLatest').innerHTML=`<span style="color:var(--err)">${esc(e.message)}</span>`;return}
+async function loadSelfUpd(check){let d;try{d=await api('api/selfupdate'+(check?'?check=1':''))}catch(e){$('#suLatest').innerHTML=`<span style="color:var(--err)">${esc(e.message)}</span>`;if(check)throw e;return}
  $('#suVer').textContent=d.version;if(!$('#suRepo').value)$('#suRepo').value=d.repo;if(!$('#suRef').value)$('#suRef').value=d.ref==='latest'?'':d.ref;
  const l=d.last;$('#suLast').textContent=l?`· letzte Aktualisierung ${fdt(l.time)}: ${l.result==='ok'?'OK':l.result==='running'?'läuft':'Fehler – '+l.message}`:'';
- const lt=d.latest;$('#suState').innerHTML=lt&&lt.ok&&lt.newer?'<span class="pill p-info">Update verfügbar</span>':lt&&lt.ok?'<span class="pill p-ok">aktuell</span>':'';
+ const lt=d.latest;$('#suState').innerHTML=lt&&lt.ok&&lt.newer?'<span class="pill p-info">Update verfügbar</span>':lt&&lt.ok&&lt.older?'<span class="pill p-warn">GitHub ist älter</span>':lt&&lt.ok?'<span class="pill p-ok">aktuell</span>':'';
  $('#suLatest').innerHTML=!d.repo?'Kein Repository eingetragen.':!lt?'–':!lt.ok?`<span style="color:var(--err)">${esc(lt.error)}</span>`:
-  `<b>${esc(lt.version||'?')}</b> <span class="dim">(${esc(lt.tag||'')})</span> ${lt.newer?'<span class="pill p-info nodot">neuer als installiert</span>':'<span class="dim">– du bist aktuell</span>'}${lt.url?` · <a href="${esc(lt.url)}" target="_blank">ansehen ↗</a>`:''}${lt.notes?`<pre class="term" style="height:auto;max-height:180px;margin-top:8px;white-space:pre-wrap">${esc(lt.notes)}</pre>`:''}`;
+  `<b>${esc(lt.version||'?')}</b> <span class="dim">(${esc(lt.tag||'')})</span> ${lt.newer?'<span class="pill p-info nodot">neuer als installiert</span>':lt.older?'<span class="dim">– älter als installiert, wird nicht eingespielt</span>':'<span class="dim">– du bist aktuell</span>'}${lt.checked?` <span class="dim">· geprüft um ${esc(lt.checked)}</span>`:''}${lt.url?` · <a href="${esc(lt.url)}" target="_blank">ansehen ↗</a>`:''}${lt.notes?`<pre class="term" style="height:auto;max-height:180px;margin-top:8px;white-space:pre-wrap">${esc(lt.notes)}</pre>`:''}`;
  $('#suBackups').innerHTML=d.backups.length?d.backups.map(b=>`<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px"><code>${esc(b.file)}</code><span class="dim">${fdt(b.time)}</span><button class="ghost sm" data-restore="${esc(b.file)}">Wiederherstellen</button></div>`).join(''):'Noch keine – wird vor jeder Aktualisierung angelegt.';
  $$('#suBackups [data-restore]').forEach(b=>b.onclick=async()=>{if(!await ask('Vorherige Version wiederherstellen?',`Der Code aus ${b.dataset.restore} wird wieder eingespielt. Einstellungen und Verlauf bleiben. Das Panel startet kurz neu.`,'Wiederherstellen',true))return;
   startSelf({action:'restore',backup:b.dataset.restore})});
- try{const w=await api('api/whoami');$('#voState').innerHTML=w.viewer_set?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#voDel').hidden=!w.viewer_set}catch{}}
+ try{const w=await api('api/whoami');$('#voState').innerHTML=w.viewer_set?'<span class="pill p-ok">aktiv</span>':'<span class="pill p-mut">aus</span>';$('#voDel').hidden=!w.viewer_set}catch{}
+ return d.latest}
 async function startSelf(b){try{await post('api/run',b);toast('Aktualisierung gestartet – das Panel startet gleich kurz neu');lastLen=-1;location.hash='#run';setTimeout(poll,400)}catch(e){toast(e.message,1)}}
 $('#suSave').onclick=async()=>{const b={update_repo:$('#suRepo').value.trim(),update_ref:$('#suRef').value.trim()||'latest'};if($('#suTok').value)b.update_token=$('#suTok').value.trim();
  try{await post('api/settings',b);$('#suTok').value='';toast('Quelle gespeichert');loadSelfUpd(true)}catch(e){toast(e.message,1)}};
-$('#suCheck').onclick=()=>loadSelfUpd(true);
+$('#suCheck').onclick=async()=>{const b=$('#suCheck');b.disabled=true;b.innerHTML='<span class="spin"></span> Suche …';
+ try{const lt=await loadSelfUpd(true);if(!lt)toast('Kein Repository eingetragen',1);else if(!lt.ok)toast(lt.error,1);else toast(lt.newer?`Version ${lt.version} ist verfügbar`:lt.older?`GitHub hat nur ${lt.version} – älter als installiert`:'Geprüft – keine neuere Version')}catch(e){toast(e.message,1)}
+ finally{b.disabled=false;b.textContent='Nach Updates suchen'}};
 $('#suRun').onclick=async()=>{if(!await ask('Patch-Management jetzt aktualisieren?','Die Version aus GitHub wird eingespielt (inkl. System-Updates der Ansible-VM). Vorher wird der Code gesichert. Das Panel startet dabei kurz neu.','Jetzt aktualisieren'))return;startSelf({action:'selfupdate'})};
 $('#suUp').onclick=async()=>{const f=$('#suFile').files[0];if(!f){toast('Erst eine Datei wählen',1);return}
  if(!await ask('Datei einspielen?',`${f.name} (${Math.round(f.size/1024)} KB) wird hochgeladen und eingespielt. Vorher wird der Code gesichert. Das Panel startet dabei kurz neu.`,'Hochladen und einspielen'))return;
@@ -745,10 +780,59 @@ $('#voSave').onclick=async()=>{try{await post('api/viewer',{password:$('#voPw').
 $('#voDel').onclick=async()=>{if(!await ask('Nur-Lesen-Zugang entfernen?','Der Benutzer „ansicht“ kann sich danach nicht mehr anmelden.','Entfernen',true))return;try{await post('api/viewer',{remove:true});toast('Zugang entfernt');loadSelfUpd()}catch(e){toast(e.message,1)}};
 api('api/whoami').then(w=>{if(w.role==='viewer'){document.body.classList.add('ro');$('#roPill').hidden=false;$('#pause').disabled=true}}).catch(()=>{});
 
+
+/* ---------- Schwachstellen ---------- */
+let VU=null;const VOPEN=new Set();
+const LVL=['kritisch','hoch','mittel','niedrig'];
+function lvPill(l,n,sec){const t=l==='unbekannt'?(sec?'Sicherheit':'normal'):l;return `<span class="pill nodot lv-${l}">${n!=null?n+' ':''}${t}</span>`}
+function cveLinks(u){const k=new Set(u.kev||[]);return (u.cves||[]).map(c=>`<a href="https://nvd.nist.gov/vuln/detail/${c}" target="_blank" class="${k.has(c)?'kev':''}" title="${k.has(c)?'Aktiv ausgenutzt (CISA KEV)':''}">${c}${k.has(c)?' ⚠':''}</a>`).join(', ')+(u.cves_total?` … (${u.cves_total})`:'')}
+async function loadVulns(){try{VU=await api('api/vulns')}catch(e){$('#vub').innerHTML=`<tr><td colspan="8" style="color:var(--err)">${esc(e.message)}</td></tr>`;return}renderVulns()}
+function renderVulns(){const d=VU;if(!d||!d.generated){$('#vuTiles').innerHTML='';$('#vub').innerHTML='<tr><td colspan="8"><div class="empty">Noch keine Prüfung. „Jetzt prüfen“ sammelt die ausstehenden Updates aller Server und lädt die aktuellen CVE-Listen.</div></td></tr>';$('#vuSrc').textContent='';return}
+ const s=d.summary,gbn=d.hosts.reduce((a,h)=>a+(h.greenbone?(h.greenbone.counts.kritisch+h.greenbone.counts.hoch):0),0);
+ const crit=d.hosts.filter(h=>h.worst==='kritisch').length;
+ $('#vuInfo').textContent='Stand '+new Date(d.generated).toLocaleString('de-AT',{dateStyle:'short',timeStyle:'short'});
+ $('#navVu').hidden=!crit;$('#navVu').textContent=crit;
+ const T=[['Server mit Kritischem',crit,`von ${s.servers} Servern`,crit?'var(--err)':'var(--ok)'],['Kritische Updates',s.kritisch,`dazu ${s.hoch} hoch`,s.kritisch?'var(--err)':'var(--ok)'],
+  ['Aktiv ausgenutzt',s.kev,'CVEs aus CISA KEV',s.kev?'var(--err)':'var(--ok)'],['Ausstehend gesamt',s.pending,`${s.security} Sicherheitsupdates`,'var(--info)'],
+  ['Greenbone',d.sources.greenbone.enabled?(d.sources.greenbone.ok?gbn:'Fehler'):'aus',d.sources.greenbone.enabled?(d.sources.greenbone.ok?'kritische + hohe Befunde':esc(d.sources.greenbone.error||'Verbindung prüfen')):'Einstellungen → Greenbone',d.sources.greenbone.ok&&gbn?'var(--warn)':'var(--line2)']];
+ $('#vuTiles').innerHTML=T.map(([l,v,sub,c])=>`<div class="card tile" style="--c:${c}"><div class="l">${l}</div><div class="v" style="${typeof v==='string'&&v.length>4?'font-size:20px':''}">${v}</div><div class="s">${sub}</div></div>`).join('');
+ $('#vuGb').hidden=!d.sources.greenbone.enabled;
+ const q=$('#vuQ').value.trim().toLowerCase(),only=$('#vuCrit').checked;let html='';
+ for(const h of d.hosts){let ups=h.updates||[];if(only)ups=ups.filter(u=>u.level==='kritisch'||u.level==='hoch');
+  const hit=!q||(h.name||'').toLowerCase().includes(q)||ups.some(u=>(u.name||'').toLowerCase().includes(q)||(u.cves||[]).some(c=>c.toLowerCase().includes(q))||(u.kb||[]).join(' ').toLowerCase().includes(q));
+  if(!hit||(only&&!ups.length&&!(h.greenbone&&h.greenbone.max>=7)))continue;
+  if(q)ups=ups.filter(u=>(h.name||'').toLowerCase().includes(q)||(u.name||'').toLowerCase().includes(q)||(u.cves||[]).some(c=>c.toLowerCase().includes(q))||(u.kb||[]).join(' ').toLowerCase().includes(q));
+  const c=h.counts||{},ev=LVL.filter(l=>c[l]).slice(0,2).map(l=>lvPill(l,c[l])).join(' ')||(c.unbekannt?lvPill('unbekannt',c.unbekannt,1):'')||(h.error?'':'<span class="pill p-ok nodot">keine</span>');
+  const g=h.greenbone;const gb=g?(g.max>0?`${lvPill(g.max>=9?'kritisch':g.max>=7?'hoch':g.max>=4?'mittel':'niedrig',null)} <span class="dim">${g.max.toFixed(1)}</span>`:'<span class="pill p-ok nodot">sauber</span>'):'<span class="dim">–</span>';
+  html+=`<tr class="vu" data-h="${esc(h.name)}"><td><div class="name">${VOPEN.has(h.name)?'▾':'▸'} ${esc(h.name)}</div><div class="sub"><span class="badge">${h.os==='windows'?'Windows':h.proxmox?'Proxmox':'Linux'}</span> ${esc(h.pretty||h.ip||'')}</div></td>
+   <td>${h.error?`<span class="pill p-err">${esc(h.error).slice(0,60)}</span>`:h.pending}</td><td>${h.error?'':h.security}</td><td>${ev}</td>
+   <td>${(h.kev||[]).length?`<span class="pill p-err nodot">⚠ ${h.kev.length}</span>`:'<span class="dim">–</span>'}</td><td>${gb}</td>
+   <td>${h.reboot_required?'<span class="pill p-warn nodot">offen</span>':'<span class="dim">–</span>'}</td><td class="dim" style="font-size:12px">${h.time?new Date(h.time).toLocaleString('de-AT',{dateStyle:'short',timeStyle:'short'}):''}</td></tr>`;
+  if(VOPEN.has(h.name)){const show=ups.filter(u=>u.security||u.level!=='unbekannt').concat(ups.filter(u=>!(u.security||u.level!=='unbekannt')));
+   let det=show.length?`<div class="vul">${show.slice(0,150).map(u=>`${lvPill(u.level,null,u.security)}<div><b>${esc(u.name)}</b>${u.packages&&u.packages.length>1?` <span class="dim" title="${esc(u.packages.join(', '))}">(${u.packages.length} Pakete)</span>`:''} ${u.kb?esc(u.kb.join(', ')):`<span class="dim">${esc(u.current||'')} → ${esc(u.candidate||'')}</span>`}${u.exploited?' <span class="pill p-err nodot">aktiv ausgenutzt</span>':''}</div><div class="dim">${u.score!=null?'CVSS '+u.score.toFixed(1):''}</div>${(u.cves||[]).length?`<div class="cv">${cveLinks(u)}</div>`:''}`).join('')}</div>${show.length>150?`<p class="dim">… und ${show.length-150} weitere</p>`:''}`:'<span class="dim">Keine ausstehenden Updates.</span>';
+   if(g&&g.findings.length)det+=`<h3 style="margin:14px 0 6px;font-size:13px">Greenbone (${esc(g.task)}, ${esc((g.time||'').slice(0,10))})</h3><div class="vul">${g.findings.slice(0,60).map(f=>`${lvPill(f.level,null)}<div><b>${esc(f.name)}</b> <span class="dim">${esc(f.port)}</span>${(f.kev||[]).length?' <span class="pill p-err nodot">aktiv ausgenutzt</span>':''}</div><div class="dim">${f.severity.toFixed(1)}</div>${f.solution||f.cves.length?`<div class="cv">${esc(f.solution)}${f.cves.length?' · '+cveLinks({cves:f.cves,kev:f.kev}):''}</div>`:''}`).join('')}</div>`;
+   html+=`<tr class="vud"><td colspan="8">${det}</td></tr>`}}
+ $('#vub').innerHTML=html||'<tr><td colspan="8"><div class="empty">Nichts gefunden.</div></td></tr>';
+ $$('#vub tr.vu').forEach(tr=>tr.onclick=()=>{const n=tr.dataset.h;VOPEN.has(n)?VOPEN.delete(n):VOPEN.add(n);renderVulns()});
+ const src=d.sources;$('#vuSrc').textContent=`Quellen: CISA KEV ${src.kev.count} Einträge (Stand ${src.kev.date||'?'}) · Microsoft ${src.msrc.length?src.msrc.join(', '):'–'} · OSV ${src.osv.ok?src.osv.queries+' Abfragen':'nicht erreichbar'}`+(d.notes&&d.notes.length?' · Hinweise: '+d.notes.join('; '):'')}
+$('#vuQ').oninput=()=>renderVulns();$('#vuCrit').onchange=()=>renderVulns();
+$('#vuRun').onclick=async()=>{try{await post('api/run',{action:'vulns'});toast('Prüfung gestartet – dauert je nach Serverzahl einige Minuten');lastLen=-1;setTimeout(poll,400)}catch(e){toast(e.message,1)}};
+$('#vuGb').onclick=async()=>{if(!await ask('Greenbone-Scan starten?','Der Scan läuft in Greenbone und kann Stunden dauern. Die Ergebnisse erscheinen bei der nächsten Prüfung.','Scan starten'))return;try{await post('api/run',{action:'gbscan'});toast('Greenbone-Scan wird gestartet');lastLen=-1;setTimeout(poll,400)}catch(e){toast(e.message,1)}};
+function gbModeUi(){const m=$('#gbMode').value;for(const k of ['tls','ssh','socket'])$$('.gb-'+k).forEach(e=>e.hidden=k!==m)}
+$('#gbMode').onchange=gbModeUi;
+async function loadGb(){let d;try{d=await api('api/settings')}catch(e){return}const g=d.greenbone||{};
+ $('#gbOn').value=g.enabled?'1':'0';$('#gbMode').value=g.mode||'tls';$('#gbHost').value=g.host||'';$('#gbPort').value=g.port||'';$('#gbSsh').value=g.ssh||'';$('#gbCmd').value=g.ssh_cmd||'';$('#gbSock').value=g.socket||'';$('#gbUser').value=g.user||'';$('#gbPw').value='';
+ $('#gbPw').placeholder=g.password_set?'gespeichert – leer lassen = unverändert':'Passwort des GMP-Benutzers';
+ $('#gbState').innerHTML=g.enabled?'<span class="pill p-ok">an</span>':'<span class="pill p-mut">aus</span>';gbModeUi()}
+function gbBody(){return {greenbone:{enabled:$('#gbOn').value==='1',mode:$('#gbMode').value,host:$('#gbHost').value.trim(),port:$('#gbPort').value.trim(),ssh:$('#gbSsh').value.trim(),ssh_cmd:$('#gbCmd').value.trim(),socket:$('#gbSock').value.trim(),user:$('#gbUser').value.trim(),password:$('#gbPw').value}}}
+$('#gbSave').onclick=async()=>{try{await post('api/settings',gbBody());toast('Greenbone gespeichert');loadGb()}catch(e){toast(e.message,1)}};
+$('#gbTest').onclick=async()=>{try{await post('api/settings',gbBody());const r=await api('api/greenbone-test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(r.message,!r.ok);loadGb()}catch(e){toast(e.message,1)}};
+$('#gbPush').onclick=async()=>{try{await post('api/settings',gbBody());await post('api/run',{action:'gbpush'});toast('Server-Liste wird an Greenbone übergeben');lastLen=-1;location.hash='#run';setTimeout(poll,400)}catch(e){toast(e.message,1)}};
+
 /* ---------- Navigation ---------- */
-function tab(){const t=(location.hash||'#overview').slice(1);const T=['overview','servers','plan','run','live','hist','stats','snaps','settings'];const ok=T.includes(t)?t:'overview';
+function tab(){const t=(location.hash||'#overview').slice(1);const T=['overview','servers','vulns','plan','run','live','hist','stats','snaps','settings'];const ok=T.includes(t)?t:'overview';
  for(const x of T)$('#s-'+x).hidden=x!==ok;$$('nav a').forEach(a=>a.classList.toggle('on',a.dataset.t===ok));
- if(ok==='overview')loadOverview();if(ok==='servers'&&!rows.length)loadServers();if(ok==='run'&&!rows.length)loadServers();poll();if(ok==='hist')hist();if(ok==='plan')loadCal();if(ok==='snaps')loadSnaps();if(ok==='settings'){loadSettings();loadApprise();loadSelfUpd()}if(ok==='stats')loadStats();if(ok==='live')lvFill().then(lvPoll)}
+ if(ok==='overview')loadOverview();if(ok==='servers'&&!rows.length)loadServers();if(ok==='run'&&!rows.length)loadServers();poll();if(ok==='hist')hist();if(ok==='plan')loadCal();if(ok==='snaps')loadSnaps();if(ok==='settings'){loadSettings();loadApprise();loadSelfUpd();loadGb()}if(ok==='stats')loadStats();if(ok==='vulns')loadVulns();if(ok==='live')lvFill().then(lvPoll)}
 window.onhashchange=tab;tab();poll();
 setInterval(()=>{if(!document.hidden)poll()},5000);
 setInterval(()=>{if(!document.hidden&&$('#s-overview').hidden===false)loadOverview()},60000);

@@ -2,7 +2,7 @@
 """
 setup-servers – Einrichtungs-Assistent für das Patch-Management.
 
-Fragt für jeden gefundenen Linux-Server EINMAL:
+Fragt für jeden gefundenen Linux- und Windows-Server EINMAL:
   * Wie soll er aktualisiert werden?  Woche 1 / 2 / 3, nur manuell oder nie
   * Mit welchem Benutzer meldet sich Ansible an?  (Standard: root)
 und richtet danach den SSH-Key ein. Ab dann läuft alles nur noch per SSH-Key.
@@ -13,6 +13,11 @@ Key-Einrichtung je Server, in dieser Reihenfolge:
   3. Einmalig das Passwort des Servers abfragen und Key eintragen
      (das Passwort wird NICHT gespeichert)
 Bei Benutzer != root wird zusätzlich sudo ohne Passwort eingerichtet.
+
+Windows-Server (Proxmox-OS-Typ win* oder extern mit "w"): Benutzer Standard
+Administrator. Über den Guest-Agent bzw. einmalig per Passwort wird der
+OpenSSH-Server eingerichtet (ab Windows Server 2019 eingebaut), PowerShell als
+Standard-Shell gesetzt und der Key in administrators_authorized_keys eingetragen.
 
 Aufruf (in der Ansible-VM als root):
   setup-servers            Assistent für NEUE Server (bereits eingerichtete werden übersprungen)
@@ -86,6 +91,18 @@ def mode_next(mode):
 WEB_HELP = "   w1/w2/w3 = Webserver-Gruppe, Abschnitt 1/2/3"
 
 
+def load_pins():
+    spec = importlib.util.spec_from_file_location("pins", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pins.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sid_of(s):
+    """Schlüssel in servers.json (VMID, bei doppelter VMID auf zwei Hosts "<knoten>:<vmid>")."""
+    return s.get("sid") or str(s["vmid"])
+
+
 def load_discover():
     spec = importlib.util.spec_from_file_location("discover", DISCOVER)
     mod = importlib.util.module_from_spec(spec)
@@ -114,19 +131,37 @@ def save_settings(st):
     os.replace(tmp, SERVERS)
 
 
-def ssh_ok(user, ip, sudo=False, port=22):
-    cmd = "sudo -n true" if sudo and user != "root" else "true"
+def ssh_ok(user, ip, sudo=False, port=22, win=False):
+    cmd = "exit 0" if win else ("sudo -n true" if sudo and user != "root" else "true")
     r = subprocess.run(["ssh", "-i", KEY, "-p", str(port), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                         "-o", "StrictHostKeyChecking=accept-new", f"{user}@{ip}", cmd],
                        capture_output=True, text=True)
     return r.returncode == 0
 
 
-def key_via_password(user, ip, port=22):
+def win_remote_cmd():
+    """Befehl, der auf einem Windows-Server (per SSH, cmd oder PowerShell) den Key einträgt."""
+    disc = load_discover()
+    pub = open(KEY + ".pub").read().strip()
+    return "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + \
+        disc.win_encoded(disc.win_key_script(pub))
+
+
+def key_via_password(user, ip, port=22, win=False):
     pw = getpass.getpass(f"      Passwort für {user}@{ip} (wird nicht gespeichert, Enter = überspringen): ")
     if not pw:
         return False
     env = dict(os.environ, SSHPASS=pw)
+    if win:
+        # Windows: kein ssh-copy-id -> Key per PowerShell eintragen (OpenSSH-Server muss laufen)
+        r = subprocess.run(["sshpass", "-e", "ssh", "-p", str(port), "-o", "StrictHostKeyChecking=accept-new",
+                            "-o", "PubkeyAuthentication=no", f"{user}@{ip}", win_remote_cmd()],
+                           env=env, capture_output=True, text=True)
+        del pw, env
+        if r.returncode != 0:
+            print("      Anmeldung oder Einrichtung fehlgeschlagen: " + (r.stdout + r.stderr).strip()[:200])
+            return False
+        return True
     r = subprocess.run(["sshpass", "-e", "ssh-copy-id", "-i", KEY + ".pub", "-p", str(port),
                         "-o", "StrictHostKeyChecking=accept-new", f"{user}@{ip}"],
                        env=env, capture_output=True, text=True)
@@ -146,7 +181,7 @@ def key_via_password(user, ip, port=22):
     return True
 
 
-def key_via_existing_key(user, ip, port=22):
+def key_via_existing_key(user, ip, port=22, win=False):
     """Mit einem vorhandenen SSH-Key (z.B. vom Cloud-Anbieter, .pem) EINMAL anmelden
     und den Ansible-Key dazu eintragen. Danach wird der alte Key nicht mehr gebraucht."""
     default = EXISTING_KEY if os.path.isfile(EXISTING_KEY) else ""
@@ -163,6 +198,8 @@ def key_via_existing_key(user, ip, port=22):
     pub = open(KEY + ".pub").read().strip()
     remote = ("umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && "
               f"(grep -qF '{pub}' ~/.ssh/authorized_keys || echo '{pub}' >> ~/.ssh/authorized_keys)")
+    if win:
+        remote = win_remote_cmd()
     # interaktiv: ggf. fragt ssh nach der Passphrase des Keys
     r = subprocess.run(["ssh", "-i", path, "-p", str(port), "-o", "IdentitiesOnly=yes",
                         "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10",
@@ -170,7 +207,7 @@ def key_via_existing_key(user, ip, port=22):
     if r.returncode != 0:
         print("      Anmeldung mit diesem Key fehlgeschlagen.")
         return False
-    if user != "root" and not ssh_ok(user, ip, sudo=True, port=port):
+    if not win and user != "root" and not ssh_ok(user, ip, sudo=True, port=port):
         line = f"{user} ALL=(ALL) NOPASSWD:ALL"
         print("      sudo ohne Passwort fehlt – richte es ein (ggf. Passwort des Benutzers eingeben) ...")
         subprocess.run(["ssh", "-t", "-i", KEY, "-p", str(port), f"{user}@{ip}",
@@ -179,14 +216,15 @@ def key_via_existing_key(user, ip, port=22):
     return True
 
 
-def setup_access(user, ip, port=22):
+def setup_access(user, ip, port=22, win=False):
     """Fragt, wie der Ansible-Key eingetragen werden soll (Passwort oder vorhandener Key)."""
     while True:
-        how = ask("      Zugang einrichten: p = Passwort, k = vorhandener SSH-Key, s = überspringen", "k", ["p", "k", "s"])
+        how = ask("      Zugang einrichten: p = Passwort, k = vorhandener SSH-Key, s = überspringen",
+                  "p" if win else "k", ["p", "k", "s"])
         if how == "s":
             return False
-        ok = key_via_password(user, ip, port) if how == "p" else key_via_existing_key(user, ip, port)
-        if ok and ssh_ok(user, ip, sudo=True, port=port):
+        ok = key_via_password(user, ip, port, win) if how == "p" else key_via_existing_key(user, ip, port, win)
+        if ok and ssh_ok(user, ip, sudo=True, port=port, win=win):
             print("      SSH-Key der Ansible-VM eingetragen – ab jetzt läuft alles darüber.")
             return True
         print("      Hat nicht geklappt – anderen Weg versuchen oder s = überspringen.")
@@ -222,7 +260,7 @@ def setup(args):
     first = next(iter(pve_for.values()))
     st = load_settings()
     servers = [s for s in list_servers() if not s["self"]]
-    todo = [s for s in servers if args.all or str(s["vmid"]) not in st]
+    todo = [s for s in servers if args.all or sid_of(s) not in st]
     if not todo:
         print("Alle Proxmox-Server sind bereits eingerichtet. (--all = alle neu abfragen)")
         if input("Externe Server (außerhalb Proxmox) hinzufügen? [j/N]: ").strip().lower() == "j":
@@ -236,28 +274,38 @@ def setup(args):
     print("   n      = nie (wird komplett ausgelassen)\n")
 
     for s in todo:
-        cur = st.get(str(s["vmid"]), {})
-        print(f"== {s['name']}  ({s['type'].upper()} {s['vmid']}, {s['ip']}, Knoten {s['node']})")
-        mode = ask("   Update", {"manual": "m", "never": "n", "web1": "w1", "web2": "w2", "web3": "w3"}.get(cur.get("mode", "manual"), cur.get("mode", "m")),
-                   ["1", "2", "3", "w1", "w2", "w3", "m", "n"])
-        mode = {"m": "manual", "n": "never", "w1": "web1", "w2": "web2", "w3": "web3"}.get(mode, mode)
-        entry = {"name": s["name"], "mode": mode, "user": cur.get("user", "root")}
+        cur = st.get(sid_of(s)) or st.get(str(s["vmid"]), {})
+        win = s.get("os") == "windows"
+        print(f"== {s['name']}  ({'WINDOWS-VM' if win else s['type'].upper()} {s['vmid']}, {s['ip']}, Knoten {s['node']})")
+        if s.get("fixed"):
+            mode = s["week"]
+            print(f"   Update: feste Welle {mode} (Regel in rules.json, nicht änderbar)")
+        else:
+            mode = ask("   Update", {"manual": "m", "never": "n", "web1": "w1", "web2": "w2", "web3": "w3"}.get(cur.get("mode", "manual"), cur.get("mode", "m")),
+                       ["1", "2", "3", "w1", "w2", "w3", "m", "n"])
+            mode = {"m": "manual", "n": "never", "w1": "web1", "w2": "web2", "w3": "web3"}.get(mode, mode)
+        entry = {"name": s["name"], "mode": mode, "user": cur.get("user", "Administrator" if win else "root")}
+        if win:
+            entry["os"] = "windows"
         if mode != "never":
-            entry["user"] = ask("   SSH-Benutzer", entry["user"])
+            entry["user"] = ask("   SSH-Benutzer" + (" (Administrator oder Domänen-Admin)" if win else ""), entry["user"])
             user, ip = entry["user"], s["ip"]
-            if ssh_ok(user, ip, sudo=True):
+            if ssh_ok(user, ip, sudo=True, win=win):
                 print("      SSH-Key funktioniert bereits.")
             else:
-                g = {"vmid": s["vmid"], "type": s["type"], "node": s["node"]}
-                if disc.push_key(pve_for.get(s["node"], first), g, pubkey, conf["INSTALL_SSHD_LXC"] == "1", user) and ssh_ok(user, ip, sudo=True):
+                g = {"vmid": s["vmid"], "type": s["type"], "node": s["node"], "os": s.get("os", "linux")}
+                if win:
+                    print("      Richte OpenSSH über den Guest-Agent ein (kann beim ersten Mal einige Minuten dauern) ...")
+                if disc.push_key(pve_for.get(s["node"], first), g, pubkey, conf["INSTALL_SSHD_LXC"] == "1", user) and ssh_ok(user, ip, sudo=True, win=win):
                     print("      SSH-Key über Proxmox eingetragen.")
-                elif setup_access(user, ip):
+                    subprocess.run(f"ssh-keygen -R {ip} >/dev/null 2>&1; ssh-keyscan -T 5 -H {ip} >> /root/.ssh/known_hosts 2>/dev/null", shell=True)
+                elif setup_access(user, ip, win=win):
                     pass
                 else:
                     print("      !! Key NICHT eingerichtet – Server wird trotzdem gespeichert, "
                           "später erneut: setup-servers --all")
-            entry["key_ok"] = ssh_ok(user, ip, sudo=True)
-        st[str(s["vmid"])] = entry
+            entry["key_ok"] = ssh_ok(user, ip, sudo=True, win=win)
+        st[sid_of(s)] = entry
         save_settings(st)          # nach jedem Server speichern
         print()
 
@@ -281,6 +329,18 @@ def load_external():
 
 
 def save_external(ext):
+    try:                       # feste Wellen aus rules.json haben Vorrang
+        pins = load_pins()
+        rules = pins.load()
+        for n, e in ext.items():
+            fx = pins.fixed_for(rules, n, e.get("host"))
+            if fx:
+                e["mode"] = fx[0]
+                e["fixed"] = True
+            else:
+                e.pop("fixed", None)
+    except Exception:  # noqa: BLE001
+        pass
     tmp = EXTERNAL + ".tmp"
     with open(tmp, "w") as f:
         json.dump(ext, f, indent=2, sort_keys=True)
@@ -297,7 +357,7 @@ def write_external_inventory(ext):
         hosts = {n: e for n, e in sorted(ext.items()) if e.get("mode") == mode}
         if mode in AUTO_MODES and hosts:
             # Server ohne funktionierenden Key nicht automatisch patchen
-            bad = [n for n, e in hosts.items() if not e.get("key_ok")]
+            bad = [n for n, e in hosts.items() if not e.get("key_ok") and not e.get("fixed")]
             hosts = {n: e for n, e in hosts.items() if n not in bad}
             for n in bad:
                 ext[n]["_moved"] = True
@@ -311,8 +371,11 @@ def write_external_inventory(ext):
                     f"          ansible_user: {e.get('user', 'root')}",
                     "          pre_update_method: none      # kein Proxmox -> kein Snapshot",
                     "          external_server: true"]
-            if e.get("user", "root") != "root":
+            if e.get("os") != "windows" and e.get("user", "root") != "root":
                 out.append("          guest_become: true")
+    # Windows-Server (Verbindung aus group_vars/windows.yml)
+    wins = [n for n, e in sorted(ext.items()) if e.get("os") == "windows" and e.get("mode") != "never"]
+    out += ["    windows:", "      hosts:" if wins else "      hosts: {}"] + [f"        {n}:" for n in wins]
     os.makedirs(os.path.dirname(EXTERNAL_INV), exist_ok=True)
     with open(EXTERNAL_INV, "w") as f:
         f.write("\n".join(out) + "\n")
@@ -328,21 +391,25 @@ def external_add():
             break
         cur = ext.get(name, {})
         host = ask("   IP-Adresse oder DNS-Name", cur.get("host", ""))
+        win = ask("   Betriebssystem (l = Linux, w = Windows)", "w" if cur.get("os") == "windows" else "l", ["l", "w"]) == "w"
         port = int(ask("   SSH-Port", str(cur.get("port", 22))))
-        user = ask("   SSH-Benutzer", cur.get("user", "root"))
+        user = ask("   SSH-Benutzer", cur.get("user", "Administrator" if win else "root"))
         mode = ask("   Update (1/2/3, w1/w2/w3 = Webserver, m = manuell, n = nie)",
                    {"manual": "m", "never": "n", "web1": "w1", "web2": "w2", "web3": "w3"}.get(cur.get("mode", "manual"), cur.get("mode", "m")),
                    ["1", "2", "3", "w1", "w2", "w3", "m", "n"])
         mode = {"m": "manual", "n": "never", "w1": "web1", "w2": "web2", "w3": "web3"}.get(mode, mode)
         entry = {"host": host, "port": port, "user": user, "mode": mode}
+        if win:
+            entry["os"] = "windows"
+            print("      Windows: OpenSSH-Server muss laufen (Server 2019+: Einstellungen > Optionale Features > OpenSSH-Server).")
         if mode != "never":
-            if ssh_ok(user, host, sudo=True, port=port):
+            if ssh_ok(user, host, sudo=True, port=port, win=win):
                 print("      SSH-Key funktioniert bereits.")
-            elif setup_access(user, host, port):
+            elif setup_access(user, host, port, win):
                 pass
             else:
                 print("      !! Key NICHT eingerichtet – Server bleibt vorerst 'nur manuell'.")
-            entry["key_ok"] = ssh_ok(user, host, sudo=True, port=port)
+            entry["key_ok"] = ssh_ok(user, host, sudo=True, port=port, win=win)
         ext[name] = entry
         save_external(ext)
         print()
@@ -389,7 +456,7 @@ def show():
     lines.append("-" * 116)
     order = {"1": 0, "2": 1, "3": 2, "web1": 3, "web2": 4, "web3": 5, "manual": 6, "never": 7}
     for s in sorted(servers, key=lambda x: (order.get(x["week"], 9), x["name"])):
-        e = st.get(str(s["vmid"]), {})
+        e = st.get(sid_of(s)) or st.get(str(s["vmid"]), {})
         mode = s["week"]
         if s["self"]:
             label = "Woche 1 (Ansible-VM)"
@@ -398,7 +465,8 @@ def show():
         nxt = mode_next(mode)
         when = f"{wd[nxt.weekday()]} {nxt:%d.%m.%Y %H:%M}" if nxt else ("auf Befehl" if mode == "manual" else "-")
         key = "-" if mode == "never" else ("ok" if e.get("key_ok", s["self"]) else "FEHLT")
-        lines.append(f"{s['name']:<28}{s['ip']:<22}{s['type']:<5}{s['user']:<11}{label:<30}{key:<9}{when}")
+        typ = "win" if s.get("os") == "windows" else s["type"]
+        lines.append(f"{s['name']:<28}{s['ip']:<22}{typ:<5}{s['user']:<11}{label:<30}{key:<9}{when}")
     for n, e in sorted(load_external().items()):
         mode = e.get("mode", "manual")
         if mode in AUTO_MODES and not e.get("key_ok"):
@@ -407,7 +475,7 @@ def show():
         when = f"{wd[nxt.weekday()]} {nxt:%d.%m.%Y %H:%M}" if nxt else ("auf Befehl" if mode == "manual" else "-")
         key = "-" if mode == "never" else ("ok" if e.get("key_ok") else "FEHLT")
         addr = f"{e['host']}" + (f":{e['port']}" if e.get("port", 22) != 22 else "")
-        lines.append(f"{n:<28}{addr:<22}{'ext':<5}{e.get('user', 'root'):<11}"
+        lines.append(f"{n:<28}{addr:<22}{'extW' if e.get('os') == 'windows' else 'ext':<5}{e.get('user', 'root'):<11}"
                      f"{MODES.get(mode, mode) + ' (o. Snapshot)':<30}{key:<9}{when}")
     nxt = next_run(4)
     lines += ["-" * 116,
